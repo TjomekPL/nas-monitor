@@ -107,6 +107,18 @@ fi
 
 echo "==> Konfiguracja fail2ban..."
 mkdir -p /var/log/nas-monitor
+# The jail below points at auth.log, but nothing has necessarily
+# written to it yet - nas_monitor.auth only creates the file lazily,
+# on the very first failed login attempt (RotatingFileHandler doesn't
+# touch it just by being configured). A real report: on a fresh
+# install, or after a manual reinstall that wiped /var/log/nas-monitor,
+# that file genuinely doesn't exist yet - fail2ban validates logpath
+# at its OWN startup and refuses to start the ENTIRE service (not just
+# this one jail) with "Have not found any log file for nas-monitor
+# jail", taking every other jail (including SSH's) down with it until
+# fixed by hand. touch here guarantees the file exists (even empty)
+# before fail2ban ever looks for it.
+touch /var/log/nas-monitor/auth.log
 cp "${APP_DIR}/fail2ban/nas-monitor.filter.conf" /etc/fail2ban/filter.d/nas-monitor.conf
 cp "${APP_DIR}/fail2ban/nas-monitor.jail.conf" /etc/fail2ban/jail.d/nas-monitor.conf
 systemctl enable fail2ban >/dev/null 2>&1 || true
