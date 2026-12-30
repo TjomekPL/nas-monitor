@@ -223,8 +223,41 @@ class TestApiRaidRoutes(unittest.TestCase):
                                 return_value={"success": True, "name": "md0", "path": "/dev/md0"}) as mock_create:
             res = self.client.post("/api/raid/create", json={"devices": ["/dev/sdb", "/dev/sdc"], "level": "1"})
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.get_json(), {"success": True, "name": "md0", "path": "/dev/md0"})
-        mock_create.assert_called_once_with(["/dev/sdb", "/dev/sdc"], "1")
+        body = res.get_json()
+        self.assertEqual((body["name"], body["path"], body["warnings"]), ("md0", "/dev/md0", []))
+        mock_create.assert_called_once_with(["/dev/sdb", "/dev/sdc"], "1", spares=[], bitmap=False)
+
+    def test_create_passes_spares_bitmap_and_persists_config(self):
+        persist = mock.Mock(return_value=[{"code": "raid.initramfs_failed", "context": {}}])
+        with mock.patch.object(app_module.raid_mutate, "create_raid_array",
+                                return_value={"success": True, "name": "md0", "path": "/dev/md0"}) as mock_create, \
+             mock.patch.object(app_module, "_persist_raid_config", persist), \
+             mock.patch.object(app_module.disk_labels, "set_label") as mock_label:
+            res = self.client.post("/api/raid/create", json={
+                "devices": ["/dev/sdb", "/dev/sdc", "/dev/sdd"], "spares": ["/dev/sde"], "level": "5",
+                "bitmap": True, "label": "dane"})
+        mock_create.assert_called_once_with(["/dev/sdb", "/dev/sdc", "/dev/sdd"], "5", spares=["/dev/sde"], bitmap=True)
+        persist.assert_called_once()
+        mock_label.assert_called_once_with("md0", "dane")
+        self.assertEqual(res.get_json()["warnings"][0]["code"], "raid.initramfs_failed")
+
+    def test_create_can_format_and_mount_the_new_array(self):
+        with mock.patch.object(app_module.raid_mutate, "create_raid_array",
+                                return_value={"success": True, "name": "md0", "path": "/dev/md0"}), \
+             mock.patch.object(app_module.disk_mutate, "format_disk",
+                                return_value={"success": True, "mount_point": "/srv/md0"}) as mock_fmt:
+            res = self.client.post("/api/raid/create", json={"devices": ["/dev/sdb", "/dev/sdc"], "level": "1", "filesystem": "ext4"})
+        mock_fmt.assert_called_once_with("/dev/md0", "ext4", label="", auto_mount=True)
+        self.assertEqual(res.get_json()["mount_point"], "/srv/md0")
+
+    def test_failed_format_after_create_is_only_a_warning(self):
+        with mock.patch.object(app_module.raid_mutate, "create_raid_array",
+                                return_value={"success": True, "name": "md0", "path": "/dev/md0"}), \
+             mock.patch.object(app_module.disk_mutate, "format_disk",
+                                return_value={"success": False, "error_code": "disks.format_failed", "error_context": {}}):
+            res = self.client.post("/api/raid/create", json={"devices": ["/dev/sdb", "/dev/sdc"], "level": "1", "filesystem": "ext4"})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.get_json()["warnings"][0]["code"], "raid.format_after_create_failed")
 
     def test_create_failure_returns_400_with_error_code(self):
         with mock.patch.object(app_module.raid_mutate, "create_raid_array",
@@ -255,3 +288,40 @@ class TestApiRaidRoutes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCsrfOriginCheck(unittest.TestCase):
+    def setUp(self):
+        app_module.app.config["TESTING"] = True
+        self.client = app_module.app.test_client()
+
+    def _post(self, **headers):
+        with mock.patch.object(app_module.raid_mutate, "detach_member", return_value={"success": True}):
+            return self.client.post("/api/raid/md0/detach", json={"device": "/dev/sdb"}, base_url="https://nas.local", headers=headers)
+
+    def test_same_origin_post_passes(self):
+        self.assertEqual(self._post(Origin="https://nas.local").status_code, 200)
+
+    def test_default_port_is_normalised(self):
+        self.assertEqual(self._post(Origin="https://nas.local:443").status_code, 200)
+
+    def test_foreign_origin_is_blocked(self):
+        res = self._post(Origin="https://evil.example")
+        self.assertEqual(res.status_code, 403)
+        self.assertEqual(res.get_json()["error_code"], "auth.csrf_blocked")
+
+    def test_other_port_on_same_host_is_blocked(self):
+        self.assertEqual(self._post(Origin="https://nas.local:8443").status_code, 403)
+
+    def test_cross_site_fetch_metadata_is_blocked(self):
+        self.assertEqual(self._post(**{"Sec-Fetch-Site": "cross-site"}).status_code, 403)
+
+    def test_foreign_referer_is_blocked_when_no_origin(self):
+        self.assertEqual(self._post(Referer="https://evil.example/page").status_code, 403)
+
+    def test_no_origin_at_all_passes_non_browser_clients(self):
+        self.assertEqual(self._post().status_code, 200)
+
+    def test_get_is_never_checked(self):
+        res = self.client.get("/api/layout/summary", base_url="https://nas.local", headers={"Origin": "https://evil.example"})
+        self.assertNotEqual(res.status_code, 403)

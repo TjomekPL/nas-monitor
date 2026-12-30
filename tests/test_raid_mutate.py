@@ -441,3 +441,125 @@ class TestDeleteRaidArray(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCreateOptions(unittest.TestCase):
+    def _create(self, devices, level, **kw):
+        with mock.patch.object(raid_mutate.system_tools, "find_binary", return_value="/sbin/mdadm"), \
+             mock.patch.object(raid_mutate.system_tools, "run", return_value=(0, "", "")) as mock_run, \
+             mock.patch.object(raid_mutate.disk_mutate, "list_manageable_disks", return_value=FREE_DISKS), \
+             mock.patch.object(raid_mutate.disk_mutate, "list_manageable_raid_arrays", return_value=[]), \
+             mock.patch.object(raid_mutate.monitor, "get_raid_arrays", return_value=[]):
+            result = raid_mutate.create_raid_array(devices, level, **kw)
+        return result, mock_run
+
+    def test_spare_and_bitmap_land_in_the_command(self):
+        result, mock_run = self._create(["/dev/sdb", "/dev/sdc", "/dev/sdd"], "5", spares=["/dev/sde"], bitmap=True)
+        self.assertTrue(result["success"])
+        cmd = mock_run.call_args[0][0]
+        self.assertIn("--raid-devices=3", cmd)
+        self.assertIn("--spare-devices=1", cmd)
+        self.assertIn("--bitmap=internal", cmd)
+        self.assertEqual(cmd[-4:], ["/dev/sdb", "/dev/sdc", "/dev/sdd", "/dev/sde"])
+
+    def test_no_spare_flag_without_spares(self):
+        _, mock_run = self._create(["/dev/sdb", "/dev/sdc"], "1")
+        cmd = mock_run.call_args[0][0]
+        self.assertFalse(any(a.startswith("--spare-devices") or a.startswith("--bitmap") for a in cmd))
+
+    def test_raid0_rejects_spares(self):
+        result, _ = self._create(["/dev/sdb", "/dev/sdc"], "0", spares=["/dev/sdd"])
+        self.assertEqual(result["error_code"], "raid.spare_not_supported")
+
+    def test_raid0_rejects_bitmap(self):
+        result, _ = self._create(["/dev/sdb", "/dev/sdc"], "0", bitmap=True)
+        self.assertEqual(result["error_code"], "raid.bitmap_not_supported")
+
+    def test_a_disk_cannot_be_both_member_and_spare(self):
+        result, _ = self._create(["/dev/sdb", "/dev/sdc"], "1", spares=["/dev/sdc"])
+        self.assertEqual(result["error_code"], "raid.duplicate_device")
+
+    def test_a_spare_must_be_a_free_disk_too(self):
+        busy = [dict(FREE_DISKS[0]), dict(FREE_DISKS[1]), dict(FREE_DISKS[2], fstype="ext4")]
+        with mock.patch.object(raid_mutate.disk_mutate, "list_manageable_disks", return_value=busy), \
+             mock.patch.object(raid_mutate.disk_mutate, "list_manageable_raid_arrays", return_value=[]):
+            result = raid_mutate.create_raid_array(["/dev/sdb", "/dev/sdc"], "1", spares=["/dev/sdd"])
+        self.assertEqual(result["error_code"], "raid.device_not_free")
+
+
+class TestPersistConfig(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.conf = os.path.join(self.tmp.name, "mdadm", "mdadm.conf")
+        patcher = mock.patch.object(raid_mutate, "MDADM_CONF", self.conf)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    SCAN = "ARRAY /dev/md0 metadata=1.2 name=nas:0 UUID=aaaa:bbbb:cccc:dddd\n"
+
+    def _run_persist(self, scan=SCAN, scan_code=0, initramfs_code=0, have_initramfs=True):
+        def fake_find(name):
+            return {"mdadm": "/sbin/mdadm", "update-initramfs": "/usr/sbin/update-initramfs" if have_initramfs else None}[name]
+
+        def fake_run(cmd, timeout=0, **kw):
+            if cmd[1:] == ["--detail", "--scan"]:
+                return (scan_code, scan, "boom" if scan_code else "")
+            return (initramfs_code, "", "initramfs err" if initramfs_code else "")
+
+        with mock.patch.object(raid_mutate.system_tools, "find_binary", side_effect=fake_find), \
+             mock.patch.object(raid_mutate.system_tools, "run", side_effect=fake_run) as mock_run:
+            warnings = raid_mutate.persist_config()
+        return warnings, mock_run
+
+    def test_creates_the_file_and_refreshes_initramfs(self):
+        warnings, mock_run = self._run_persist()
+        self.assertEqual(warnings, [])
+        with open(self.conf) as fh:
+            self.assertIn("ARRAY /dev/md0 metadata=1.2 name=nas:0 UUID=aaaa:bbbb:cccc:dddd", fh.read())
+        self.assertEqual(mock_run.call_args[0][0], ["/usr/sbin/update-initramfs", "-u"])
+
+    def test_keeps_other_lines_and_replaces_old_array_lines(self):
+        os.makedirs(os.path.dirname(self.conf))
+        with open(self.conf, "w") as fh:
+            fh.write("DEVICE partitions\nMAILADDR root\nARRAY /dev/md9 UUID=old\n")
+        self._run_persist()
+        with open(self.conf) as fh:
+            text = fh.read()
+        self.assertIn("DEVICE partitions", text)
+        self.assertIn("MAILADDR root", text)
+        self.assertNotIn("md9", text)
+        self.assertEqual(text.count("ARRAY"), 1)
+
+    def test_deleting_the_last_array_clears_its_line(self):
+        os.makedirs(os.path.dirname(self.conf))
+        with open(self.conf, "w") as fh:
+            fh.write("MAILADDR root\nARRAY /dev/md0 UUID=gone\n")
+        self._run_persist(scan="")
+        with open(self.conf) as fh:
+            text = fh.read()
+        self.assertNotIn("ARRAY", text)
+        self.assertIn("MAILADDR root", text)
+
+    def test_scan_failure_is_a_warning_and_leaves_the_file_alone(self):
+        os.makedirs(os.path.dirname(self.conf))
+        with open(self.conf, "w") as fh:
+            fh.write("ARRAY /dev/md0 UUID=keep\n")
+        warnings, _ = self._run_persist(scan_code=1)
+        self.assertEqual(warnings[0]["code"], "raid.persist_scan_failed")
+        with open(self.conf) as fh:
+            self.assertIn("UUID=keep", fh.read())
+
+    def test_initramfs_failure_is_a_warning(self):
+        warnings, _ = self._run_persist(initramfs_code=1)
+        self.assertEqual([w["code"] for w in warnings], ["raid.initramfs_failed"])
+
+    def test_missing_update_initramfs_is_skipped_silently(self):
+        warnings, _ = self._run_persist(have_initramfs=False)
+        self.assertEqual(warnings, [])
+
+    def test_unwritable_conf_is_a_warning(self):
+        with mock.patch.object(raid_mutate.os, "makedirs", side_effect=PermissionError("denied")):
+            warnings, _ = self._run_persist()
+        self.assertEqual(warnings[0]["code"], "raid.persist_write_failed")

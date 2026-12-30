@@ -1408,116 +1408,546 @@ const addRaidBtn = document.getElementById("add-raid-btn");
 const raidCreateDialogEl = document.getElementById("raid-create-dialog");
 const raidCreateForm = document.getElementById("raid-create-form");
 const raidCreateErrorHint = document.getElementById("raid-create-error-hint");
-const raidCreateDisksChecklist = document.getElementById("raid-create-disks-checklist");
-const raidCreateLevelRow = document.getElementById("raid-create-level-row");
-const raidCreateLevelSelect = document.getElementById("raid-create-level");
 const raidCreateUsbWarning = document.getElementById("raid-create-usb-warning");
 const raidCreateError = document.getElementById("raid-create-error");
 const raidCreateCancelBtn = document.getElementById("raid-create-cancel");
 const raidCreateSubmitBtn = document.getElementById("raid-create-submit");
+const wizBackBtn = document.getElementById("wiz-back");
+const wizNextBtn = document.getElementById("wiz-next");
+const wizDisksEl = document.getElementById("wiz-disks");
+const wizLevelsEl = document.getElementById("wiz-levels");
+const wizSparesEl = document.getElementById("wiz-spares");
+const wizDiagramEl = document.getElementById("wiz-diagram");
+const wizFactsEl = document.getElementById("wiz-facts");
+const wizSummaryEl = document.getElementById("wiz-summary");
 
-// Mirrors raid_mutate.MIN_DEVICES_FOR_LEVEL - kept in sync manually
-// (small, stable table, not worth a round trip just to fetch it) so
-// the level dropdown can filter itself down to only what the CURRENTLY
-// checked disk count actually supports, instead of listing every level
-// and letting the server reject an invalid combination after the fact.
+// Mirrors raid_mutate.MIN_DEVICES_FOR_LEVEL / REDUNDANT_CREATE_LEVELS /
+// NON_REDUNDANT_LEVELS - kept in sync manually (small, stable tables).
+// The backend enforces every rule here regardless; the wizard only
+// uses them to grey out what can't work, instead of letting the server
+// reject it after the fact.
 const RAID_MIN_DEVICES = { "0": 2, "1": 2, "4": 3, "5": 3, "6": 4, "10": 4 };
-// Mirrors raid_mutate.NON_REDUNDANT_LEVELS.
+const RAID_LEVEL_ORDER = ["0", "1", "5", "6", "10", "4"];
+const RAID_REDUNDANT_LEVELS = new Set(["1", "4", "5", "6", "10"]);
 const NON_REDUNDANT_RAID_LEVELS = new Set(["raid0", "linear"]);
 
-function raidCreateCheckedDisks() {
-  return Array.from(raidCreateDisksChecklist.querySelectorAll('input[type="checkbox"]:checked')).map((cb) => cb.value);
+const wiz = { step: 1, free: [], selected: new Set(), level: null, spares: new Set(), previewLevel: null };
+
+function wizDisk(path) {
+  return wiz.free.find((d) => d.path === path);
 }
 
-function raidCreateUpdateLevelsAndSubmit() {
-  const checkedPaths = raidCreateCheckedDisks();
-  const count = checkedPaths.length;
-  const checkedDisks = (lastManageableDisksData || []).filter((d) => checkedPaths.includes(d.path));
+function wizSelectedDisks() {
+  return wiz.free.filter((d) => wiz.selected.has(d.path));
+}
 
-  const previousLevel = raidCreateLevelSelect.value;
-  raidCreateLevelSelect.innerHTML = "";
-  // Striping (RAID0) over a device that's itself a non-redundant array
-  // (RAID0/linear) is a stripe-of-a-stripe - mathematically identical
-  // to one flat RAID0 across the underlying disks directly, with zero
-  // benefit. His explicit reaction on noticing this was pickable at
-  // all. Striping over a REDUNDANT array (RAID0 over two RAID1
-  // mirrors, real "1+0"-style) is a different, genuinely useful case
-  // and stays offered - this only hides the pointless one. The
-  // backend (raid_mutate.create_raid_array) rejects it regardless.
-  const hasPointlessStripeSource = checkedDisks.some(
-    (d) => d.transport === "raid" && NON_REDUNDANT_RAID_LEVELS.has((d.level || "").toLowerCase())
-  );
-  // Nested RAID is a well-established pattern, but only with RAID0 or
-  // RAID1 as the OUTER level - that's what RAID 10 (0 over 1), RAID 01
-  // (1 over 0), RAID 50 (0 over 5), and RAID 60 (0 over 6) actually
-  // are. No storage vendor treats RAID4/5/6/10 itself as a valid outer
-  // wrapper around other arrays - it isn't a recognized topology, just
-  // parity math over opaque "big disks" with no real benefit over
-  // building flat from the raw disks underneath. The backend rejects
-  // this regardless (`raid.nested_outer_level_must_be_0_or_1`).
-  const hasArraySource = checkedDisks.some((d) => d.transport === "raid");
-  const availableLevels = Object.keys(RAID_MIN_DEVICES).filter(
-    (lvl) => count >= RAID_MIN_DEVICES[lvl] && !(lvl === "0" && hasPointlessStripeSource) && !(hasArraySource && lvl !== "0" && lvl !== "1")
-  );
-  for (const lvl of availableLevels) {
-    const opt = document.createElement("option");
-    opt.value = lvl;
-    opt.textContent = `RAID${lvl}`;
-    raidCreateLevelSelect.appendChild(opt);
+// Capacity / redundancy maths for one level over the selected disks
+// (every member counts as the SMALLEST one - mdadm does the same).
+function wizRaidInfo(level, disks) {
+  const n = disks.length;
+  const sizes = disks.map((d) => d.size_bytes || 0);
+  const min = n ? Math.min(...sizes) : 0;
+  const raw = sizes.reduce((a, b) => a + b, 0);
+  let usable = 0;
+  let tolerance = 0;
+  if (level === "0") { usable = min * n; tolerance = 0; }
+  else if (level === "1") { usable = min; tolerance = n - 1; }
+  else if (level === "4" || level === "5") { usable = min * (n - 1); tolerance = 1; }
+  else if (level === "6") { usable = min * (n - 2); tolerance = 2; }
+  else if (level === "10") { usable = Math.floor((min * n) / 2); tolerance = 1; }
+  return { n, min, raw, usable: Math.max(usable, 0), tolerance, maxTolerance: level === "10" ? Math.floor(n / 2) : tolerance };
+}
+
+// Why a level can't be used with the current selection (null = usable).
+function wizLevelBlocker(level, disks) {
+  if (disks.length < RAID_MIN_DEVICES[level]) return t("ui.raidWizard.needMin", { n: RAID_MIN_DEVICES[level] });
+  const hasArray = disks.some((d) => d.transport === "raid");
+  if (hasArray && level !== "0" && level !== "1") return t("ui.raidWizard.nestedOnly");
+  if (level === "0" && disks.some((d) => d.transport === "raid" && NON_REDUNDANT_RAID_LEVELS.has((d.level || "").toLowerCase()))) {
+    return t("ui.raidWizard.pointlessStripe");
   }
-  if (availableLevels.includes(previousLevel)) raidCreateLevelSelect.value = previousLevel;
-  raidCreateLevelRow.style.display = availableLevels.length ? "block" : "none";
-
-  raidCreateUsbWarning.style.display = checkedDisks.some((d) => d.transport === "usb") ? "block" : "none";
-
-  raidCreateSubmitBtn.disabled = availableLevels.length === 0;
+  return null;
 }
+
+// ---- live diagram ---------------------------------------------------
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svgEl(name, attrs, text) {
+  const el = document.createElementNS(SVG_NS, name);
+  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+// Which block sits on disk `i` in stripe row `r`: {kind, label}.
+function wizBlock(level, n, r, i) {
+  if (level === "0") return { kind: "data", label: String(r * n + i + 1) };
+  if (level === "1") return { kind: i === 0 ? "data" : "mirror", label: String(r + 1) };
+  if (level === "4") return i === n - 1 ? { kind: "parity", label: "P" } : { kind: "data", label: String(r * (n - 1) + i + 1) };
+  if (level === "5" || level === "6") {
+    const p = (((n - 1 - r) % n) + n) % n;
+    const q = (p + 1) % n;
+    if (i === p) return { kind: "parity", label: "P" };
+    if (level === "6" && i === q) return { kind: "parity", label: "Q" };
+    let k = 0;
+    for (let j = 0; j < i; j++) if (j !== p && !(level === "6" && j === q)) k++;
+    const per = n - (level === "6" ? 2 : 1);
+    return { kind: "data", label: String(r * per + k + 1) };
+  }
+  if (level === "10") {
+    const s = r * n + i;
+    return { kind: s % 2 === 0 ? "data" : "mirror", label: String(Math.floor(s / 2) + 1) };
+  }
+  return { kind: "data", label: "" };
+}
+
+// Number of stripe rows drawn. Even on purpose: RAID10 over an odd disk
+// count repeats its mirror pattern every 2 rows, so any even count shows
+// the whole pattern.
+const WIZ_ROWS = 6;
+// How many consecutive data chunks make up one sample "file" (colour).
+const WIZ_CHUNKS_PER_FILE = 3;
+const WIZ_FILE_COLORS = 4;
+
+const wizViz = { sig: "", failed: new Set(), reveal: null, timer: null };
+
+function wizStopAnim() {
+  if (wizViz.timer) { clearInterval(wizViz.timer); wizViz.timer = null; }
+  wizViz.reveal = null;
+}
+
+function wizEffectiveLevel() {
+  return wiz.previewLevel || wiz.level;
+}
+
+// Status of the block at (row r, disk i) given the failed disks:
+// alive | recoverable (rebuilt from a copy or from parity) | lost.
+function wizBlockStatus(level, n, r, i, failed) {
+  if (!failed.has(i)) return "alive";
+  const f = failed.size;
+  if (level === "0") return "lost";
+  if (level === "4" || level === "5") return f <= 1 ? "recoverable" : "lost";
+  if (level === "6") return f <= 2 ? "recoverable" : "lost";
+  // 1 and 10: recoverable if any other block holding the same chunk survives.
+  const me = wizBlock(level, n, r, i);
+  for (let rr = 0; rr < WIZ_ROWS; rr++) {
+    for (let ii = 0; ii < n; ii++) {
+      if (rr === r && ii === i) continue;
+      const b = wizBlock(level, n, rr, ii);
+      if (b.kind !== "parity" && b.label === me.label && !failed.has(ii)) return "recoverable";
+    }
+  }
+  return "lost";
+}
+
+function wizBlockDescription(level, b, diskName) {
+  if (b.kind === "parity") return t("ui.raidWizard.animParity", { p: b.label, disk: diskName });
+  if (b.kind === "mirror") return t("ui.raidWizard.animMirror", { n: b.label, disk: diskName });
+  return t("ui.raidWizard.animData", { n: b.label, disk: diskName });
+}
+
+function wizPlayAnimation() {
+  if (wizViz.timer) { wizStopAnim(); wizRenderDiagram(); return; }
+  const n = wizSelectedDisks().length;
+  const total = WIZ_ROWS * n;
+  wizViz.failed.clear();
+  wizViz.reveal = 0;
+  wizViz.timer = setInterval(() => {
+    wizViz.reveal += 1;
+    if (wizViz.reveal > total) { wizStopAnim(); }
+    wizRenderDiagram();
+  }, 280);
+  wizRenderDiagram();
+}
+
+function wizRenderDiagram() {
+  const disks = wizSelectedDisks();
+  const spares = Array.from(wiz.spares).map(wizDisk).filter(Boolean);
+  const level = wizEffectiveLevel();
+  wizDiagramEl.innerHTML = "";
+  if (!disks.length) {
+    wizStopAnim();
+    const p = document.createElement("p");
+    p.className = "field-hint wiz-viz-empty";
+    p.textContent = t("ui.raidWizard.diagramEmpty");
+    wizDiagramEl.appendChild(p);
+    return;
+  }
+
+  // A different disk set or level invalidates any simulated failure / animation.
+  const sig = `${level}|${disks.map((d) => d.path).join(",")}`;
+  if (sig !== wizViz.sig) { wizViz.sig = sig; wizViz.failed.clear(); wizStopAnim(); }
+
+  const n = disks.length;
+  const cols = n + spares.length;
+  const gap = 8;
+  const colW = Math.max(26, Math.min(54, Math.floor((330 - gap * (cols - 1)) / cols)));
+  const rowH = 24;
+  const top = 8;
+  const headH = rowH * WIZ_ROWS + 14;
+  const width = cols * colW + (cols - 1) * gap;
+  const height = top + headH + 34;
+  const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, class: "wiz-svg", role: "img", width: String(Math.min(width, 340)) });
+
+  let anyLost = false;
+  let usedParity = false;
+  let usedCopy = false;
+  let currentCaption = "";
+
+  disks.concat(spares).forEach((d, idx) => {
+    const x = idx * (colW + gap);
+    const isSpare = idx >= n;
+    const isFailed = !isSpare && wizViz.failed.has(idx);
+    const bodyCls = "wiz-disk-body" + (isSpare ? " wiz-disk-spare" : "") + (isFailed ? " wiz-disk-failed" : "");
+    svg.appendChild(svgEl("rect", { x, y: top, width: colW, height: headH, rx: 7, class: bodyCls }));
+
+    if (isSpare) {
+      svg.appendChild(svgEl("text", { x: x + colW / 2, y: top + headH / 2 + 3, "text-anchor": "middle", class: "wiz-blk-text-muted" }, t("ui.raidWizard.spareTag")));
+    } else if (level) {
+      for (let r = 0; r < WIZ_ROWS; r++) {
+        const b = wizBlock(level, n, r, idx);
+        const order = r * n + idx;
+        const by = top + 7 + r * rowH;
+        const shown = wizViz.reveal === null || order < wizViz.reveal;
+        const isNew = wizViz.reveal !== null && order === wizViz.reveal - 1;
+        let cls = `wiz-blk wiz-blk-${b.kind}`;
+        let textCls = `wiz-blk-text wiz-blk-text-${b.kind}`;
+        const attrs = { x: x + 4, y: by, width: colW - 8, height: rowH - 4, rx: 4 };
+        if (b.kind !== "parity") {
+          const num = parseInt(b.label, 10) || 1;
+          const fileIdx = Math.floor((num - 1) / WIZ_CHUNKS_PER_FILE) % WIZ_FILE_COLORS;
+          attrs.style = `--c: var(--wiz-f${fileIdx})`;
+        }
+        if (!shown) {
+          cls = "wiz-blk wiz-blk-empty";
+          textCls = "wiz-blk-text wiz-blk-text-empty";
+        } else if (isFailed) {
+          const st = wizBlockStatus(level, n, r, idx, wizViz.failed);
+          if (st === "lost") { cls += " wiz-blk-lost"; textCls += " wiz-blk-text-lost"; anyLost = true; }
+          else { cls += " wiz-blk-rec"; textCls += " wiz-blk-text-rec"; if (b.kind === "parity" || level === "4" || level === "5" || level === "6") usedParity = true; else usedCopy = true; }
+        }
+        if (isNew) {
+          cls += " wiz-blk-new";
+          currentCaption = wizBlockDescription(level, b, d.name);
+        }
+        svg.appendChild(svgEl("rect", { ...attrs, class: cls }));
+        if (shown) svg.appendChild(svgEl("text", { x: x + colW / 2, y: by + (rowH - 4) / 2 + 4, "text-anchor": "middle", class: textCls }, b.label));
+      }
+      if (isFailed) {
+        svg.appendChild(svgEl("line", { x1: x + 5, y1: top + 5, x2: x + colW - 5, y2: top + headH - 5, class: "wiz-x" }));
+        svg.appendChild(svgEl("line", { x1: x + colW - 5, y1: top + 5, x2: x + 5, y2: top + headH - 5, class: "wiz-x" }));
+      }
+      // Whole column is the click target for "fail this disk".
+      const hit = svgEl("rect", { x, y: top, width: colW, height: headH + 30, fill: "transparent", class: "wiz-hit", tabindex: "0", role: "button" });
+      hit.setAttribute("aria-label", t("ui.raidWizard.failToggle", { disk: d.name }));
+      const toggle = () => {
+        if (wizViz.timer) wizStopAnim();
+        if (wizViz.failed.has(idx)) wizViz.failed.delete(idx); else wizViz.failed.add(idx);
+        wizRenderDiagram();
+      };
+      hit.addEventListener("click", toggle);
+      hit.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } });
+      svg.appendChild(hit);
+    }
+    const name = (d.name || "").slice(0, Math.max(4, Math.floor(colW / 7)));
+    svg.appendChild(svgEl("text", { x: x + colW / 2, y: top + headH + 14, "text-anchor": "middle", class: "wiz-disk-name" }, name));
+    svg.appendChild(svgEl("text", { x: x + colW / 2, y: top + headH + 27, "text-anchor": "middle", class: "wiz-disk-size" }, (d.size || "").replace(" ", "")));
+  });
+  wizDiagramEl.appendChild(svg);
+
+  if (!level) return;
+
+  // Controls: animate a write / restore failed disks.
+  const controls = document.createElement("div");
+  controls.className = "wiz-viz-controls";
+  const play = document.createElement("button");
+  play.type = "button";
+  play.className = "wiz-viz-btn";
+  play.textContent = wizViz.timer ? t("ui.raidWizard.stopBtn") : t("ui.raidWizard.playBtn");
+  play.addEventListener("click", wizPlayAnimation);
+  controls.appendChild(play);
+  if (wizViz.failed.size) {
+    const reset = document.createElement("button");
+    reset.type = "button";
+    reset.className = "wiz-viz-btn";
+    reset.textContent = t("ui.raidWizard.resetBtn");
+    reset.addEventListener("click", () => { wizViz.failed.clear(); wizRenderDiagram(); });
+    controls.appendChild(reset);
+  }
+  wizDiagramEl.appendChild(controls);
+
+  // One status line: current write step, or the failure verdict, or a hint.
+  const status = document.createElement("p");
+  status.className = "wiz-viz-status";
+  if (wizViz.timer) {
+    status.textContent = currentCaption || t("ui.raidWizard.animStart");
+  } else if (wizViz.failed.size) {
+    if (anyLost) {
+      status.textContent = t("ui.raidWizard.verdictLost");
+      status.classList.add("bad");
+    } else {
+      const how = usedParity ? t("ui.raidWizard.howRebuildParity") : t("ui.raidWizard.howRebuildCopy");
+      status.textContent = t("ui.raidWizard.verdictOk", { how });
+      status.classList.add("good");
+    }
+  } else {
+    status.textContent = t("ui.raidWizard.hintFail");
+  }
+  wizDiagramEl.appendChild(status);
+
+  const legend = document.createElement("div");
+  legend.className = "wiz-legend";
+  const kinds = ["data"];
+  if (["4", "5", "6"].includes(level)) kinds.push("parity");
+  if (["1", "10"].includes(level)) kinds.push("mirror");
+  for (const k of kinds) {
+    const s = document.createElement("span");
+    s.innerHTML = `<i class="wiz-swatch wiz-blk-${k}" style="--c: var(--wiz-f0)"></i>`;
+    s.append(t(`ui.raidWizard.legend_${k}`));
+    legend.appendChild(s);
+  }
+  wizDiagramEl.appendChild(legend);
+
+  const how = document.createElement("p");
+  how.className = "wiz-how";
+  how.textContent = t(`ui.raidWizard.how_${level}`);
+  wizDiagramEl.appendChild(how);
+}
+
+function wizRenderFacts() {
+  wizFactsEl.innerHTML = "";
+  const level = wizEffectiveLevel();
+  const disks = wizSelectedDisks();
+  if (!level || !disks.length) return;
+  const info = wizRaidInfo(level, disks);
+  const rows = [
+    [t("ui.raidWizard.factUsable"), formatBytesIec(info.usable)],
+    [t("ui.raidWizard.factRaw"), formatBytesIec(info.raw)],
+    [t("ui.raidWizard.factEfficiency"), info.raw ? `${Math.round((info.usable / info.raw) * 100)}%` : "-"],
+    [t("ui.raidWizard.factTolerance"),
+      info.tolerance === 0 ? t("ui.raidWizard.toleranceNone")
+        : level === "10" ? t("ui.raidWizard.tolerance10", { min: info.tolerance, max: info.maxTolerance })
+        : String(info.tolerance)],
+  ];
+  if (wiz.spares.size) rows.push([t("ui.raidWizard.factSpares"), String(wiz.spares.size)]);
+  for (const [k, v] of rows) {
+    const li = document.createElement("li");
+    const a = document.createElement("span");
+    a.textContent = k;
+    const b = document.createElement("strong");
+    b.textContent = v;
+    li.append(a, b);
+    wizFactsEl.appendChild(li);
+  }
+}
+
+// ---- step bodies ----------------------------------------------------
+function wizDiskCard(disk, checked, onToggle) {
+  const label = document.createElement("label");
+  label.className = "wiz-disk" + (checked ? " selected" : "");
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.checked = checked;
+  cb.addEventListener("change", () => {
+    label.classList.toggle("selected", cb.checked);
+    onToggle(cb.checked);
+  });
+  const name = document.createElement("strong");
+  name.textContent = disk.name;
+  const size = document.createElement("span");
+  size.textContent = disk.size;
+  const meta = document.createElement("small");
+  const tags = [];
+  if (disk.transport === "usb") tags.push("USB");
+  if (disk.transport === "raid") tags.push(t("ui.raidCreateDialog.arrayTag"));
+  meta.textContent = [disk.model, ...tags].filter(Boolean).join(" · ");
+  label.append(cb, name, size, meta);
+  return label;
+}
+
+function wizRenderDisks() {
+  wizDisksEl.innerHTML = "";
+  for (const disk of wiz.free) {
+    wizDisksEl.appendChild(wizDiskCard(disk, wiz.selected.has(disk.path), (on) => {
+      if (on) wiz.selected.add(disk.path); else wiz.selected.delete(disk.path);
+      wiz.spares.delete(disk.path);
+      if (wiz.level && wizLevelBlocker(wiz.level, wizSelectedDisks())) wiz.level = null;
+      wizRefresh();
+    }));
+  }
+  raidCreateUsbWarning.style.display = wizSelectedDisks().some((d) => d.transport === "usb") ? "block" : "none";
+}
+
+function wizRenderLevels() {
+  wizLevelsEl.innerHTML = "";
+  const disks = wizSelectedDisks();
+  for (const lvl of RAID_LEVEL_ORDER) {
+    const blocker = wizLevelBlocker(lvl, disks);
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "wiz-level" + (wiz.level === lvl ? " selected" : "") + (blocker ? " disabled" : "");
+    card.disabled = !!blocker;
+    const head = document.createElement("strong");
+    head.textContent = `RAID ${lvl}`;
+    const desc = document.createElement("span");
+    desc.textContent = t(`ui.raidWizard.levelDesc_${lvl}`);
+    card.append(head, desc);
+    const foot = document.createElement("small");
+    if (blocker) {
+      foot.textContent = blocker;
+    } else {
+      const info = wizRaidInfo(lvl, disks);
+      foot.textContent = t("ui.raidWizard.levelFoot", { usable: formatBytesIec(info.usable), tol: info.tolerance });
+    }
+    card.appendChild(foot);
+    card.addEventListener("click", () => {
+      wiz.level = lvl;
+      if (!RAID_REDUNDANT_LEVELS.has(lvl)) wiz.spares.clear();
+      wizRefresh();
+    });
+    if (!blocker) {
+      const preview = (lvl2) => () => { wiz.previewLevel = lvl2; wizRenderDiagram(); wizRenderFacts(); };
+      const unpreview = () => { wiz.previewLevel = null; wizRenderDiagram(); wizRenderFacts(); };
+      card.addEventListener("mouseenter", preview(lvl));
+      card.addEventListener("focus", preview(lvl));
+      card.addEventListener("mouseleave", unpreview);
+      card.addEventListener("blur", unpreview);
+    }
+    wizLevelsEl.appendChild(card);
+  }
+}
+
+function wizRenderOptions() {
+  const redundant = RAID_REDUNDANT_LEVELS.has(wiz.level);
+  document.getElementById("wiz-bitmap-block").style.display = redundant ? "" : "none";
+  const spareHint = document.getElementById("wiz-spare-hint");
+  wizSparesEl.innerHTML = "";
+  const candidates = wiz.free.filter((d) => !wiz.selected.has(d.path) && d.transport !== "raid");
+  if (!redundant) {
+    spareHint.textContent = t("ui.raidWizard.spareUnsupported");
+  } else if (!candidates.length) {
+    spareHint.textContent = t("ui.raidWizard.spareNone");
+  } else {
+    spareHint.textContent = t("ui.raidWizard.spareHint");
+    for (const disk of candidates) {
+      wizSparesEl.appendChild(wizDiskCard(disk, wiz.spares.has(disk.path), (on) => {
+        if (on) wiz.spares.add(disk.path); else wiz.spares.delete(disk.path);
+        wizRefresh();
+      }));
+    }
+  }
+  document.getElementById("wiz-fs-row").style.display = document.getElementById("wiz-format").checked ? "" : "none";
+}
+
+function wizRenderSummary() {
+  wizSummaryEl.innerHTML = "";
+  const disks = wizSelectedDisks();
+  if (!wiz.level || !disks.length) return;
+  const info = wizRaidInfo(wiz.level, disks);
+  const redundant = RAID_REDUNDANT_LEVELS.has(wiz.level);
+  const rows = [
+    [t("ui.raidWizard.sumLevel"), `RAID ${wiz.level}`],
+    [t("ui.raidWizard.sumDisks"), disks.map((d) => d.name).join(", ")],
+  ];
+  if (wiz.spares.size) rows.push([t("ui.raidWizard.sumSpares"), Array.from(wiz.spares).map((p) => (wizDisk(p) || {}).name).join(", ")]);
+  rows.push([t("ui.raidWizard.factUsable"), formatBytesIec(info.usable)]);
+  const label = document.getElementById("wiz-label").value.trim();
+  if (label) rows.push([t("ui.raidWizard.sumName"), label]);
+  if (redundant) rows.push([t("ui.raidWizard.bitmapLabel"), document.getElementById("wiz-bitmap").checked ? t("ui.raidWizard.yes") : t("ui.raidWizard.no")]);
+  rows.push([t("ui.raidWizard.sumFs"), document.getElementById("wiz-format").checked ? document.getElementById("wiz-fs").value : t("ui.raidWizard.sumNoFs")]);
+  for (const [k, v] of rows) {
+    const dt = document.createElement("dt");
+    dt.textContent = k;
+    const dd = document.createElement("dd");
+    dd.textContent = v;
+    wizSummaryEl.append(dt, dd);
+  }
+}
+
+function wizStepValid(step) {
+  if (step === 1) return wiz.selected.size >= 2;
+  if (step === 2) return !!wiz.level && !wizLevelBlocker(wiz.level, wizSelectedDisks());
+  return true;
+}
+
+function wizRefresh() {
+  wiz.previewLevel = null;
+  for (const sec of raidCreateForm.querySelectorAll(".wiz-main > section")) {
+    sec.style.display = Number(sec.dataset.step) === wiz.step ? "" : "none";
+  }
+  for (const li of document.querySelectorAll("#wiz-steps li")) {
+    const n = Number(li.dataset.step);
+    li.classList.toggle("active", n === wiz.step);
+    li.classList.toggle("done", n < wiz.step);
+  }
+  wizRenderDisks();
+  if (wiz.step === 2) wizRenderLevels();
+  if (wiz.step === 3) wizRenderOptions();
+  if (wiz.step === 4) wizRenderSummary();
+  wizRenderDiagram();
+  wizRenderFacts();
+  wizBackBtn.style.display = wiz.step > 1 ? "" : "none";
+  wizNextBtn.style.display = wiz.step < 4 ? "" : "none";
+  wizNextBtn.disabled = !wizStepValid(wiz.step);
+  raidCreateSubmitBtn.style.display = wiz.step === 4 ? "" : "none";
+  raidCreateSubmitBtn.disabled = !(wiz.step === 4 && document.getElementById("wiz-confirm").checked);
+}
+
+wizNextBtn.addEventListener("click", () => {
+  if (!wizStepValid(wiz.step)) return;
+  wiz.step += 1;
+  wizRefresh();
+});
+wizBackBtn.addEventListener("click", () => {
+  if (wiz.step > 1) wiz.step -= 1;
+  wizRefresh();
+});
+document.getElementById("wiz-format").addEventListener("change", wizRefresh);
+document.getElementById("wiz-bitmap").addEventListener("change", wizRefresh);
+document.getElementById("wiz-confirm").addEventListener("change", wizRefresh);
 
 addRaidBtn.addEventListener("click", async () => {
   raidCreateError.textContent = "";
-  raidCreateDisksChecklist.innerHTML = "";
   await fetchManageableDisks();
   // Only genuinely free disks are offered - a disk with a filesystem,
   // already mounted, or already a RAID member needs an explicit Wipe
-  // first, same as any other destructive disk operation in this tool
-  // (creating an array is exactly that: destructive). A free, unused,
-  // STABLE RAID array (no filesystem, not mounted, not already nested,
-  // not mid-sync, not degraded) is offered too - nested RAID (his real
-  // scenario: mirroring two existing RAID0 arrays into a RAID1 on top)
-  // is a genuinely supported mdadm pattern, and an array is just
-  // another block device to mdadm --create exactly like a physical
-  // disk is. A syncing or degraded array is excluded outright (real
-  // report: a RAID6 still mid-initial-build showed up as pickable) -
-  // the backend rejects it too, but there's no reason to even offer
-  // something that can never succeed.
-  const freeDisks = (lastManageableDisksData || []).filter(
-    (d) => !d.fstype && !d.mounted && !d.is_raid_member && !(d.transport === "raid" && (d.is_syncing || d.is_degraded))
+  // first, same as any other destructive disk operation in this tool.
+  // A free, STABLE array (no filesystem, not mounted, not mid-sync, not
+  // degraded) is offered too - nested RAID is a supported mdadm pattern
+  // and an array is just another block device to mdadm --create.
+  wiz.free = (lastManageableDisksData || []).filter(
+    (d) => !d.fstype && !d.mounted && !d.is_raid_member && !d.is_boot_disk && !(d.transport === "raid" && (d.is_syncing || d.is_degraded))
   );
-  raidCreateErrorHint.style.display = freeDisks.length ? "none" : "block";
-  for (const disk of freeDisks) {
-    const label = document.createElement("label");
-    label.className = "inline";
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.value = disk.path;
-    cb.addEventListener("change", raidCreateUpdateLevelsAndSubmit);
-    label.appendChild(cb);
-    const usbTag = disk.transport === "usb" ? " (USB)" : "";
-    const arrayTag = disk.transport === "raid" ? ` (${t("ui.raidCreateDialog.arrayTag")})` : "";
-    label.append(` ${disk.name} - ${disk.size}, ${disk.model}${usbTag}${arrayTag}`);
-    raidCreateDisksChecklist.appendChild(label);
-  }
-  raidCreateUpdateLevelsAndSubmit();
+  wiz.step = 1;
+  wiz.selected = new Set();
+  wiz.spares = new Set();
+  wiz.level = null;
+  document.getElementById("wiz-label").value = "";
+  document.getElementById("wiz-bitmap").checked = true;
+  document.getElementById("wiz-format").checked = true;
+  document.getElementById("wiz-confirm").checked = false;
+  raidCreateErrorHint.style.display = wiz.free.length ? "none" : "block";
+  wizRefresh();
   raidCreateDialogEl.showModal();
 });
 
 raidCreateCancelBtn.addEventListener("click", () => raidCreateDialogEl.close());
+raidCreateDialogEl.addEventListener("close", wizStopAnim);
 
 raidCreateForm.addEventListener("submit", async (ev) => {
   ev.preventDefault();
-  const devices = raidCreateCheckedDisks();
-  const level = raidCreateLevelSelect.value;
+  if (wiz.step !== 4 || !document.getElementById("wiz-confirm").checked) return;
+  const devices = wizSelectedDisks().map((d) => d.path);
+  const level = wiz.level;
   if (!devices.length || !level) return;
+  const redundant = RAID_REDUNDANT_LEVELS.has(level);
+  const payload = {
+    devices,
+    level,
+    spares: redundant ? Array.from(wiz.spares) : [],
+    bitmap: redundant && document.getElementById("wiz-bitmap").checked,
+    label: document.getElementById("wiz-label").value.trim(),
+    filesystem: document.getElementById("wiz-format").checked ? document.getElementById("wiz-fs").value : "",
+  };
 
   raidCreateError.textContent = "";
   raidCreateSubmitBtn.disabled = true;
@@ -1525,7 +1955,7 @@ raidCreateForm.addEventListener("submit", async (ev) => {
     const res = await fetch("/api/raid/create", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ devices, level }),
+      body: JSON.stringify(payload),
     });
     const data = await res.json();
     if (!res.ok || !data.success) {
@@ -1535,6 +1965,7 @@ raidCreateForm.addEventListener("submit", async (ev) => {
     }
     raidCreateDialogEl.close();
     showToast(t("msg.raidCreated", { name: data.name }));
+    if (data.warnings && data.warnings.length) showToast(warningsText(data.warnings), true);
     await refresh();
     await loadRawDisks();
   } catch (err) {

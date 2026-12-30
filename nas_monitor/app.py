@@ -18,7 +18,7 @@ from flask import Flask, jsonify, redirect, render_template, request, session, u
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, layout, raid_mutate, system_update
+from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, disk_labels, layout, raid_mutate, system_update
 
 # Every account that gets SMB access lands here by default - removable
 # afterward like any other group (just uncheck it in the edit form).
@@ -67,6 +67,48 @@ def inject_static_version():
             version = 0
         return url_for("static", filename=filename, v=version)
     return {"static_url": static_url}
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _origin_matches_host(origin: str) -> bool:
+    """True when `origin` (an Origin or Referer value) points at the very
+    host:port this request was addressed to. Ports are normalised to the
+    scheme default, because nginx forwards `Host $host` without the port."""
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(origin)
+        origin_port = parts.port or _DEFAULT_PORTS.get(parts.scheme)
+        origin_host = (parts.hostname or "").lower()
+        host_parts = urlsplit(f"//{request.host}")
+        host_port = host_parts.port or _DEFAULT_PORTS.get(request.scheme)
+        host_host = (host_parts.hostname or "").lower()
+    except ValueError:
+        return False
+    return bool(origin_host) and origin_host == host_host and origin_port == host_port
+
+
+@app.before_request
+def csrf_origin_check():
+    """CSRF guard for every state-changing request. The panel runs as
+    root, so SameSite=Lax alone is too thin a defence: a browser always
+    attaches an Origin header to a cross-site POST, and if it doesn't
+    point back at this very host the request is refused. Requests with
+    no Origin/Referer at all (curl, scripts) can't be a browser-driven
+    CSRF and pass - they still need a valid session."""
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return None
+    if request.headers.get("Sec-Fetch-Site") == "cross-site":
+        blocked = True
+    else:
+        origin = request.headers.get("Origin") or request.headers.get("Referer")
+        blocked = bool(origin) and not _origin_matches_host(origin)
+    if not blocked:
+        return None
+    if request.path.startswith("/api/"):
+        return jsonify({"success": False, "error_code": "auth.csrf_blocked", "error_context": {}}), 403
+    return ("Forbidden", 403)
 
 
 @app.before_request
@@ -196,18 +238,52 @@ def api_disks_manageable():
     return jsonify({"disks": disk_mutate.list_manageable_disks() + disk_mutate.list_manageable_raid_arrays()})
 
 
+def _persist_raid_config() -> list[dict]:
+    """Thin seam over raid_mutate.persist_config() (mdadm.conf +
+    initramfs) so tests can stub it out without ever touching the real
+    /etc/mdadm/mdadm.conf."""
+    return raid_mutate.persist_config()
+
+
 @app.route("/api/raid/create", methods=["POST"])
 def api_raid_create():
     data = request.get_json(force=True, silent=True) or {}
-    devices = [d.strip() for d in (data.get("devices") or []) if d.strip()]
+    devices = [d.strip() for d in (data.get("devices") or []) if isinstance(d, str) and d.strip()]
+    spares = [d.strip() for d in (data.get("spares") or []) if isinstance(d, str) and d.strip()]
     level = str(data.get("level") or "").strip()
+    bitmap = bool(data.get("bitmap", False))
+    label = str(data.get("label") or "").strip()
+    filesystem = str(data.get("filesystem") or "").strip()
 
-    result = raid_mutate.create_raid_array(devices, level)
+    log_params = {"level": level, "devices": ", ".join(devices)}
+    if spares:
+        log_params["spares"] = ", ".join(spares)
+
+    result = raid_mutate.create_raid_array(devices, level, spares=spares, bitmap=bitmap)
     if not result["success"]:
-        oplog.log_event("raid", "create", "failure", params={"level": level, "devices": ", ".join(devices)}, message=result.get("error_code", ""))
+        oplog.log_event("raid", "create", "failure", params=log_params, message=result.get("error_code", ""))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
-    oplog.log_event("raid", "create", "success", params={"level": level, "devices": ", ".join(devices), "array": result["name"]})
-    return jsonify({"success": True, "name": result["name"], "path": result["path"]})
+    oplog.log_event("raid", "create", "success", params={**log_params, "array": result["name"]})
+
+    warnings = list(_persist_raid_config())
+    if label:
+        disk_labels.set_label(result["name"], label)
+
+    # Optional last wizard step: put a filesystem on the new array and
+    # mount it, so it is immediately usable for shares. The array itself
+    # exists either way, so a failure here is a warning, not a failed create.
+    mount_point = None
+    if filesystem:
+        fmt = disk_mutate.format_disk(result["path"], filesystem, label=label, auto_mount=True)
+        if fmt["success"]:
+            mount_point = fmt.get("mount_point")
+            warnings.extend(fmt.get("warnings", []))
+            oplog.log_event("disks", "format", "success", params={"device": result["path"], "filesystem": filesystem, "label": label, "mount_point": mount_point})
+        else:
+            oplog.log_event("disks", "format", "failure", params={"device": result["path"], "filesystem": filesystem}, message=fmt.get("error_code", ""))
+            warnings.append({"code": "raid.format_after_create_failed", "context": {"array": result["name"], "reason": fmt.get("error_code", "")}})
+
+    return jsonify({"success": True, "name": result["name"], "path": result["path"], "mount_point": mount_point, "warnings": warnings})
 
 
 @app.route("/api/raid/<array_name>/detach", methods=["POST"])
@@ -300,6 +376,9 @@ def api_raid_delete(array_name):
 
     for w in result.get("warnings", []):
         delete_warnings.append(w)
+    # The array is stopped now, so the rescan drops its ARRAY line from
+    # mdadm.conf - otherwise a stale definition would linger there.
+    delete_warnings.extend(_persist_raid_config())
     oplog.log_event("raid", "delete", "success", params={"array": array_name, "members": ", ".join(result.get("members", []))})
     return jsonify({"success": True, "deleted_shares": deleted_shares, "warnings": delete_warnings})
 

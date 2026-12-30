@@ -20,6 +20,8 @@ was already being watched before this feature existed.
 
 from __future__ import annotations
 
+import os
+import tempfile
 from typing import Any
 
 from nas_monitor import system_tools, errors, monitor, disk_mutate, disk_labels
@@ -54,6 +56,14 @@ MIN_DEVICES_FOR_LEVEL = {
 # array (see delete_raid_array) and recreating it with the new set.
 NON_REDUNDANT_LEVELS = {"raid0", "linear"}
 
+# Levels that can have a hot spare and a write-intent bitmap - exactly
+# the redundant ones (RAID0 has nothing to spare for or to resync).
+REDUNDANT_CREATE_LEVELS = {"1", "4", "5", "6", "10"}
+
+# Where Debian keeps the array definitions mdadm assembles at boot (also
+# copied into the initramfs, which is why update-initramfs is needed).
+MDADM_CONF = "/etc/mdadm/mdadm.conf"
+
 
 def _next_array_name() -> str:
     """First /dev/mdN not already in use, starting from md0."""
@@ -64,7 +74,7 @@ def _next_array_name() -> str:
     return f"md{i}"
 
 
-def create_raid_array(devices: list[str], level: str) -> dict[str, Any]:
+def create_raid_array(devices: list[str], level: str, spares: list[str] | None = None, bitmap: bool = False) -> dict[str, Any]:
     """devices are whole-disk paths (e.g. "/dev/sdb") - unlike
     format_disk(), which always partitions a single disk, a RAID
     member conventionally uses the whole device directly (a common,
@@ -84,6 +94,7 @@ def create_raid_array(devices: list[str], level: str) -> dict[str, Any]:
     member of something else) apply to an array exactly the way they
     apply to a disk."""
     result: dict[str, Any] = {"success": False}
+    spares = list(spares or [])
 
     if level not in MIN_DEVICES_FOR_LEVEL:
         return errors.fail(result, "raid.unsupported_level", level=level)
@@ -91,11 +102,15 @@ def create_raid_array(devices: list[str], level: str) -> dict[str, Any]:
     min_needed = MIN_DEVICES_FOR_LEVEL[level]
     if len(devices) < min_needed:
         return errors.fail(result, "raid.not_enough_devices", level=level, needed=min_needed, given=len(devices))
-    if len(set(devices)) != len(devices):
+    if len(set(devices + spares)) != len(devices) + len(spares):
         return errors.fail(result, "raid.duplicate_device")
+    if spares and level not in REDUNDANT_CREATE_LEVELS:
+        return errors.fail(result, "raid.spare_not_supported", level=level)
+    if bitmap and level not in REDUNDANT_CREATE_LEVELS:
+        return errors.fail(result, "raid.bitmap_not_supported", level=level)
 
     known = {d["path"]: d for d in disk_mutate.list_manageable_disks() + disk_mutate.list_manageable_raid_arrays()}
-    for device in devices:
+    for device in devices + spares:
         disk = known.get(device)
         if disk is None:
             return errors.fail(result, "raid.unknown_device", device=device)
@@ -145,7 +160,12 @@ def create_raid_array(devices: list[str], level: str) -> dict[str, Any]:
         mdadm_path, "--create", f"/dev/{array_name}",
         f"--level={level}", f"--raid-devices={len(devices)}",
         "--metadata=1.2", "--run",
-    ] + devices
+    ]
+    if spares:
+        cmd.append(f"--spare-devices={len(spares)}")
+    if bitmap:
+        cmd.append("--bitmap=internal")
+    cmd += devices + spares
     code, out, err = system_tools.run(cmd, timeout=60)
     if code != 0:
         return errors.command_failed(result, err, out, code, "mdadm")
@@ -154,6 +174,70 @@ def create_raid_array(devices: list[str], level: str) -> dict[str, Any]:
     result["name"] = array_name
     result["path"] = f"/dev/{array_name}"
     return result
+
+
+def persist_config() -> list[dict[str, Any]]:
+    """Makes the CURRENT set of running arrays survive a reboot: rewrites
+    the ARRAY lines of /etc/mdadm/mdadm.conf from `mdadm --detail --scan`
+    (keeping every other line - MAILADDR, DEVICE, comments - untouched)
+    and refreshes the initramfs, which carries its own copy of that file.
+
+    Without this, Debian still auto-assembles the arrays at boot, but
+    under whatever name it picks (md127, md126...) instead of the md0 we
+    created - and this app keys mount points, labels and shares on the
+    array name, so a renamed array silently orphans all of them. The
+    ARRAY /dev/mdN UUID=... lines pin the name.
+
+    Never raises and never fails the operation that called it: the array
+    itself is already created/removed by then. Problems come back as
+    warnings (raid.persist_*), and a missing update-initramfs (a non-
+    Debian system) is simply skipped. Called after create AND delete -
+    a stopped array no longer shows up in the scan, so its stale line is
+    dropped from the file too."""
+    warnings: list[dict[str, Any]] = []
+
+    mdadm_path = system_tools.find_binary("mdadm")
+    if mdadm_path is None:
+        return warnings
+
+    code, out, err = system_tools.run([mdadm_path, "--detail", "--scan"], timeout=30)
+    if code != 0:
+        warnings.append({"code": "raid.persist_scan_failed", "context": {"detail": (err or out or "").strip()}})
+        return warnings
+    array_lines = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("ARRAY")]
+
+    try:
+        try:
+            with open(MDADM_CONF, encoding="utf-8") as fh:
+                kept = [ln.rstrip("\n") for ln in fh if not ln.lstrip().startswith("ARRAY")]
+        except FileNotFoundError:
+            kept = []
+        while kept and not kept[-1].strip():
+            kept.pop()
+        content = "\n".join(kept + ([""] if kept else []) + array_lines) + "\n"
+
+        conf_dir = os.path.dirname(MDADM_CONF)
+        os.makedirs(conf_dir, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(dir=conf_dir, prefix=".mdadm.conf.")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(content)
+            os.chmod(tmp_path, 0o644)
+            os.replace(tmp_path, MDADM_CONF)
+        except BaseException:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+            raise
+    except OSError as exc:
+        warnings.append({"code": "raid.persist_write_failed", "context": {"detail": str(exc)}})
+        return warnings
+
+    initramfs_path = system_tools.find_binary("update-initramfs")
+    if initramfs_path is not None:
+        icode, iout, ierr = system_tools.run([initramfs_path, "-u"], timeout=300)
+        if icode != 0:
+            warnings.append({"code": "raid.initramfs_failed", "context": {"detail": (ierr or iout or "").strip()}})
+    return warnings
 
 
 def detach_member(array_name: str, device: str) -> dict[str, Any]:

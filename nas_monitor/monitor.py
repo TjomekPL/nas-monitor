@@ -156,6 +156,7 @@ def list_disks() -> list[dict[str, Any]]:
                 "name": dev.get("name"),
                 "path": f"/dev/{dev.get('name')}",
                 "size": _human_size(int(dev.get("size") or 0)),
+                "size_bytes": int(dev.get("size") or 0),
                 "model": (dev.get("model") or "").strip() or "unknown",
                 "serial": (dev.get("serial") or "").strip() or "unknown",
                 "rotational": dev.get("rota") in (True, "1", 1),

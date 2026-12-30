@@ -345,7 +345,9 @@ def get_or_create_secret_key() -> str:
 
     os.makedirs(state_store.STATE_DIR, exist_ok=True)
     final_path = os.path.join(state_store.STATE_DIR, SECRET_KEY_FILE)
-    tmp_path = f"{final_path}.{os.getpid()}.tmp"
+    # pid alone isn't unique: threads of one process (a threaded
+    # gunicorn worker) share it, and would delete each other's temp file.
+    tmp_path = f"{final_path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
 
     with open(tmp_path, "w") as f:
         json.dump({"key": secrets.token_hex(32)}, f)

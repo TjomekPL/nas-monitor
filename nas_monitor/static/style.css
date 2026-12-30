@@ -1399,3 +1399,96 @@ select:focus-visible,
   .log-toolbar { flex-direction: column; align-items: stretch; }
   .log-time { display: none; }
 }
+
+/* ---- RAID creation wizard ------------------------------------------ */
+dialog.raid-wizard { width: min(880px, 94vw); }
+.wiz-steps { display: flex; gap: 6px; list-style: none; margin: 0 0 14px; padding: 0; counter-reset: wiz; }
+.wiz-steps li {
+  flex: 1; text-align: center; font-size: 13px; padding: 7px 4px; border-radius: 8px;
+  background: var(--surface-2); color: var(--text-muted); counter-increment: wiz;
+}
+.wiz-steps li::before { content: counter(wiz) ". "; }
+.wiz-steps li.active { background: var(--accent); color: var(--accent-contrast); font-weight: 600; }
+.wiz-steps li.done { color: var(--ok); }
+.wiz-body { display: flex; gap: 20px; align-items: flex-start; }
+.wiz-main { flex: 1 1 58%; min-width: 0; }
+.wiz-viz {
+  flex: 1 1 42%; min-width: 0; background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 12px; padding: 14px; position: sticky; top: 0;
+}
+.wiz-main section { display: flex; flex-direction: column; gap: 12px; }
+.wiz-disk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
+.wiz-disk-grid-small { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
+.wiz-disk {
+  display: flex; flex-direction: column; gap: 2px; padding: 10px 10px 10px 32px; position: relative;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--surface); cursor: pointer;
+}
+.wiz-disk input { position: absolute; left: 10px; top: 12px; margin: 0; }
+.wiz-disk small { color: var(--text-muted); font-size: 11px; overflow-wrap: anywhere; }
+.wiz-disk.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.wiz-level-list { display: flex; flex-direction: column; gap: 8px; }
+.wiz-level {
+  display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 10px 12px; font: inherit;
+  color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; cursor: pointer;
+}
+.wiz-level span { font-size: 12.5px; color: var(--text-muted); }
+.wiz-level small { font-size: 12px; color: var(--ok); }
+.wiz-level.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.wiz-level.disabled { opacity: 0.55; cursor: not-allowed; }
+.wiz-level.disabled small { color: var(--warn); }
+.wiz-option { display: flex; flex-direction: column; gap: 6px; }
+.wiz-option .inline { align-items: flex-start; }
+.wiz-summary { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
+.wiz-summary dt { color: var(--text-muted); }
+.wiz-summary dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.wiz-svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+.wiz-viz-empty { text-align: center; padding: 30px 0; }
+.wiz-disk-body { fill: var(--surface); stroke: var(--border); stroke-width: 1.5; }
+.wiz-disk-spare { stroke-dasharray: 4 3; stroke: var(--text-muted); }
+.wiz-viz { --wiz-f0: var(--accent); --wiz-f1: var(--ok); --wiz-f2: #b07cd6; --wiz-f3: #d9769a; }
+.wiz-blk-data { fill: var(--c, var(--accent)); }
+.wiz-blk-parity { fill: var(--warn); }
+.wiz-blk-mirror { fill: var(--surface-2); stroke: var(--c, var(--accent)); stroke-width: 1.4; }
+.wiz-blk-text { font-size: 11px; font-weight: 600; }
+.wiz-blk-text-data, .wiz-blk-text-parity { fill: var(--surface); }
+.wiz-blk-text-mirror { fill: var(--text); }
+.wiz-blk-text-muted { fill: var(--accent); }
+.wiz-blk-text-muted { font-size: 9px; }
+.wiz-disk-name { font-size: 10px; fill: var(--text); }
+.wiz-disk-size { font-size: 9px; fill: var(--text-muted); }
+.wiz-legend { display: flex; gap: 12px; justify-content: center; margin-top: 8px; font-size: 12px; color: var(--text-muted); }
+.wiz-swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+i.wiz-swatch.wiz-blk-mirror { border: 1.5px solid var(--c, var(--accent)); background: var(--surface-2); }
+i.wiz-swatch.wiz-blk-data { background: var(--c, var(--accent)); }
+i.wiz-swatch.wiz-blk-parity { background: var(--warn); }
+.wiz-facts { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.wiz-facts li { display: flex; justify-content: space-between; gap: 10px; border-top: 1px solid var(--border); padding-top: 4px; }
+@media (max-width: 720px) {
+  .wiz-body { flex-direction: column; }
+  .wiz-viz { position: static; width: 100%; box-sizing: border-box; order: -1; }
+  .wiz-steps li { font-size: 11px; }
+}
+label.inline.wiz-option { flex-direction: row; align-items: flex-start; gap: 8px; }
+.wiz-option .inline input[type="checkbox"] { margin-top: 3px; flex: none; }
+
+/* wizard visualisation: write animation + failure simulation */
+.wiz-blk-empty { fill: none; stroke: var(--border); stroke-width: 1; stroke-dasharray: 3 3; }
+.wiz-blk-text-empty { display: none; }
+.wiz-blk-new { stroke: var(--text); stroke-width: 2; animation: wiz-pulse 0.5s ease-out; }
+@keyframes wiz-pulse { from { opacity: 0.2; } to { opacity: 1; } }
+.wiz-disk-failed { fill: var(--surface-2); stroke: var(--crit); }
+.wiz-blk-rec { fill: none; stroke: var(--ok); stroke-width: 1.4; stroke-dasharray: 3 2; }
+.wiz-blk-text-rec { fill: var(--ok); }
+.wiz-blk-lost { fill: none; stroke: var(--crit); stroke-width: 1.4; }
+.wiz-blk-text-lost { fill: var(--crit); }
+.wiz-x { stroke: var(--crit); stroke-width: 2; stroke-linecap: round; opacity: 0.8; pointer-events: none; }
+.wiz-hit { cursor: pointer; outline: none; }
+.wiz-hit:hover, .wiz-hit:focus-visible { fill: var(--text) !important; fill-opacity: 0.06; }
+.wiz-viz-controls { display: flex; gap: 8px; justify-content: center; margin-top: 10px; flex-wrap: wrap; }
+.wiz-viz-btn { font: inherit; font-size: 12.5px; padding: 5px 12px; border-radius: 8px; cursor: pointer; color: var(--text); background: var(--surface); border: 1px solid var(--border); }
+.wiz-viz-btn:hover { border-color: var(--accent); }
+.wiz-viz-status { min-height: 2.6em; margin: 10px 0 0; font-size: 12.5px; text-align: center; color: var(--text-muted); }
+.wiz-viz-status.good { color: var(--ok); }
+.wiz-viz-status.bad { color: var(--crit); font-weight: 600; }
+.wiz-how { font-size: 12.5px; line-height: 1.5; color: var(--text-muted); margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--border); }
+@media (prefers-reduced-motion: reduce) { .wiz-blk-new { animation: none; } }

@@ -285,6 +285,7 @@ def list_manageable_raid_arrays() -> list[dict[str, Any]]:
         if arr.get("error"):
             continue
         size = "?"
+        size_bytes = 0
         if lsblk_path is not None:
             code, out, _ = system_tools.run([lsblk_path, "-d", "-b", "-J", "-o", "SIZE", arr["path"]], timeout=10)
             if code == 0 and out.strip():
@@ -292,7 +293,8 @@ def list_manageable_raid_arrays() -> list[dict[str, Any]]:
                     import json as _json
                     blockdevices = _json.loads(out).get("blockdevices", [])
                     if blockdevices:
-                        size = monitor._human_size(int(blockdevices[0].get("size") or 0))
+                        size_bytes = int(blockdevices[0].get("size") or 0)
+                        size = monitor._human_size(size_bytes)
                 except (ValueError, KeyError):
                     pass
         try:
@@ -315,6 +317,7 @@ def list_manageable_raid_arrays() -> list[dict[str, Any]]:
             "name": arr["name"],
             "path": arr["path"],
             "size": size,
+            "size_bytes": size_bytes,
             "model": f"{level_label} ({member_count} {'disk' if member_count == 1 else 'disks'})",
             "level": arr.get("level"),
             "serial": arr["name"],  # arrays have no serial of their own - the /dev/mdN name is the stable identifier instead

@@ -482,21 +482,75 @@
     </form>
   </dialog>
 
-  <dialog id="raid-create-dialog">
+  <dialog id="raid-create-dialog" class="raid-wizard">
     <form id="raid-create-form" method="dialog">
-      <h3 data-i18n="ui.raidCreateDialog.title">Utwórz macierz RAID</h3>
+      <h3 data-i18n="ui.raidWizard.title">Kreator macierzy RAID</h3>
+      <ol class="wiz-steps" id="wiz-steps">
+        <li data-step="1" data-i18n="ui.raidWizard.step1">Dyski</li>
+        <li data-step="2" data-i18n="ui.raidWizard.step2">Poziom</li>
+        <li data-step="3" data-i18n="ui.raidWizard.step3">Opcje</li>
+        <li data-step="4" data-i18n="ui.raidWizard.step4">Podsumowanie</li>
+      </ol>
       <p class="field-hint" id="raid-create-error-hint" style="display:none; color: var(--crit);" data-i18n="ui.raidCreateDialog.noFreeDisks">Brak wolnych dysków - podłącz i sformatuj/wyczyść dyski, zanim utworzysz macierz.</p>
-      <div id="raid-create-disks-checklist" class="groups-checklist"></div>
-      <label id="raid-create-level-row">
-        <span class="label-text" data-i18n="ui.raidCreateDialog.levelLabel">Poziom RAID</span>
-        <select id="raid-create-level"></select>
-      </label>
-      <p class="field-hint" id="raid-create-usb-warning" style="display:none; color: var(--warn);" data-i18n="ui.raidCreateDialog.usbWarning">Wśród wybranych dysków są dyski USB - w macierzy RAID mogą być mniej stabilne niż dyski wewnętrzne (słabsza obsługa błędów I/O, możliwe przerwy w zasilaniu portu).</p>
-      <p class="form-error" id="raid-create-warning" style="color: var(--crit);" data-i18n="ui.raidCreateDialog.destructiveWarning">To trwale wyczyści wszystkie wybrane dyski i utworzy na nich nową macierz. Dane na tych dyskach zostaną utracone.</p>
+      <div class="wiz-body">
+        <div class="wiz-main">
+          <section data-step="1">
+            <p class="field-hint" data-i18n="ui.raidWizard.step1Hint">Wybierz dyski, z których powstanie macierz. Widoczne są tylko wolne dyski.</p>
+            <div id="wiz-disks" class="wiz-disk-grid"></div>
+            <p class="field-hint" id="raid-create-usb-warning" style="display:none; color: var(--warn);" data-i18n="ui.raidCreateDialog.usbWarning">USB</p>
+          </section>
+          <section data-step="2">
+            <p class="field-hint" data-i18n="ui.raidWizard.step2Hint">Wybierz poziom RAID. Schemat po prawej pokazuje, jak dane rozłożą się na dyskach.</p>
+            <div id="wiz-levels" class="wiz-level-list"></div>
+          </section>
+          <section data-step="3">
+            <label>
+              <span class="label-text" data-i18n="ui.raidWizard.labelLabel">Nazwa macierzy (opcjonalnie)</span>
+              <input type="text" id="wiz-label" maxlength="40" autocomplete="off">
+              <span class="field-hint" data-i18n="ui.raidWizard.labelHint">Tylko opis dla Ciebie - system nadal nazwie macierz md0, md1...</span>
+            </label>
+            <div class="wiz-option" id="wiz-spare-block">
+              <span class="label-text" data-i18n="ui.raidWizard.spareLabel">Dysk zapasowy (spare)</span>
+              <span class="field-hint" id="wiz-spare-hint"></span>
+              <div id="wiz-spares" class="wiz-disk-grid wiz-disk-grid-small"></div>
+            </div>
+            <label class="inline wiz-option" id="wiz-bitmap-block">
+              <input type="checkbox" id="wiz-bitmap" checked>
+              <span><span class="label-text" data-i18n="ui.raidWizard.bitmapLabel">Write-intent bitmap</span>
+              <span class="field-hint" data-i18n="ui.raidWizard.bitmapHint">Skraca resynchronizację po nieczystym wyłączeniu.</span></span>
+            </label>
+            <div class="wiz-option">
+              <label class="inline">
+                <input type="checkbox" id="wiz-format" checked>
+                <span><span class="label-text" data-i18n="ui.raidWizard.formatLabel">Od razu sformatuj i zamontuj</span>
+                <span class="field-hint" data-i18n="ui.raidWizard.formatHint">Utworzy system plików i zamontuje macierz, żeby można ją od razu udostępnić.</span></span>
+              </label>
+              <label id="wiz-fs-row">
+                <span class="label-text" data-i18n="ui.raidWizard.fsLabel">System plików</span>
+                <select id="wiz-fs"><option value="ext4">ext4</option><option value="xfs">xfs</option><option value="btrfs">btrfs</option></select>
+              </label>
+            </div>
+          </section>
+          <section data-step="4">
+            <dl id="wiz-summary" class="wiz-summary"></dl>
+            <p class="form-error" id="raid-create-warning" style="color: var(--crit);" data-i18n="ui.raidCreateDialog.destructiveWarning">To trwale wyczyści wszystkie wybrane dyski.</p>
+            <label class="inline">
+              <input type="checkbox" id="wiz-confirm">
+              <span data-i18n="ui.raidWizard.confirmLabel">Rozumiem, że dane na wybranych dyskach zostaną bezpowrotnie skasowane.</span>
+            </label>
+          </section>
+        </div>
+        <aside class="wiz-viz">
+          <div id="wiz-diagram"></div>
+          <ul id="wiz-facts" class="wiz-facts"></ul>
+        </aside>
+      </div>
       <p class="form-error" id="raid-create-error"></p>
       <div class="dialog-actions">
         <button type="button" id="raid-create-cancel" data-i18n="ui.confirmDialog.cancelBtn">Anuluj</button>
-        <button type="submit" id="raid-create-submit" class="btn-primary danger" disabled data-i18n="ui.raidCreateDialog.createBtn">Utwórz</button>
+        <button type="button" id="wiz-back" data-i18n="ui.raidWizard.back">Wstecz</button>
+        <button type="button" id="wiz-next" class="btn-primary" data-i18n="ui.raidWizard.next">Dalej</button>
+        <button type="submit" id="raid-create-submit" class="btn-primary danger" disabled data-i18n="ui.raidWizard.createBtn">Utwórz macierz</button>
       </div>
     </form>
   </dialog>
