@@ -1492,3 +1492,9 @@ label.inline.wiz-option { flex-direction: row; align-items: flex-start; gap: 8px
 .wiz-viz-status.bad { color: var(--crit); font-weight: 600; }
 .wiz-how { font-size: 12.5px; line-height: 1.5; color: var(--text-muted); margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--border); }
 @media (prefers-reduced-motion: reduce) { .wiz-blk-new { animation: none; } }
+
+/* RAID sync progress on the array card */
+.sync-bar { height: 6px; border-radius: 3px; background: var(--surface-2); border: 1px solid var(--border); margin-top: 6px; overflow: hidden; }
+.sync-bar-fill { height: 100%; background: var(--accent); transition: width 0.8s linear; }
+.sync-bar.recovery .sync-bar-fill { background: var(--crit); }
+.sync-detail { display: block; margin-top: 4px; font-size: 11.5px; font-weight: 400; color: var(--text-muted); }

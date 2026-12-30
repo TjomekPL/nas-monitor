@@ -220,6 +220,42 @@ class TestMdstatParsing(unittest.TestCase):
         self.assertEqual(arrays["md0"]["progress_action"], "resync")
         self.assertAlmostEqual(arrays["md0"]["progress_percent"], 27.3)
 
+    def test_resync_line_exposes_eta_and_speed(self):
+        path = self._with_mdstat(MDSTAT_RESYNCING)
+        arrays = monitor._parse_mdstat(path)
+        os.unlink(path)
+        self.assertAlmostEqual(arrays["md0"]["progress_finish_min"], 120.4)
+        self.assertEqual(arrays["md0"]["progress_speed_kib"], 45000)
+
+    def test_finish_and_speed_are_parsed(self):
+        mdstat = (
+            "Personalities : [raid5]\n"
+            "md0 : active raid5 sdd[3] sdc[1] sdb[0]\n"
+            "      16760832 blocks super 1.2 level 5, 512k chunk, algorithm 2 [3/3] [UUU]\n"
+            "      [==>..................]  resync = 12.5% (1048576/8380416) finish=3.4min speed=35840K/sec\n"
+        )
+        path = self._with_mdstat(mdstat)
+        arrays = monitor._parse_mdstat(path)
+        os.unlink(path)
+        self.assertEqual(arrays["md0"]["progress_percent"], 12.5)
+        self.assertAlmostEqual(arrays["md0"]["progress_finish_min"], 3.4)
+        self.assertEqual(arrays["md0"]["progress_speed_kib"], 35840)
+        self.assertFalse(arrays["md0"]["progress_waiting"])
+
+    def test_delayed_resync_counts_as_waiting_not_idle(self):
+        mdstat = (
+            "Personalities : [raid1]\n"
+            "md1 : active raid1 sdc[1] sdb[0]\n"
+            "      8380416 blocks super 1.2 [2/2] [UU]\n"
+            "        resync=DELAYED\n"
+        )
+        path = self._with_mdstat(mdstat)
+        arrays = monitor._parse_mdstat(path)
+        os.unlink(path)
+        self.assertTrue(arrays["md1"]["progress_waiting"])
+        self.assertIsNone(arrays["md1"]["progress_percent"])
+        self.assertEqual(arrays["md1"]["progress_action"], "resync")
+
     def test_no_mdstat_file(self):
         arrays = monitor._parse_mdstat("/nonexistent/path/mdstat")
         self.assertEqual(arrays, {})

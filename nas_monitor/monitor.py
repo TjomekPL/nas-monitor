@@ -297,7 +297,12 @@ def classify_health(smart: dict[str, Any]) -> str:
 # RAID / mdadm status
 # --------------------------------------------------------------------------
 
-_MDSTAT_RESYNC_RE = re.compile(r"(resync|recovery|reshape|check)\s*=\s*([\d.]+)%")
+# "resync = 12.3%" while running; "resync=DELAYED" / "resync=PENDING" while
+# the kernel is holding the array in a queue (e.g. another array shares
+# the same physical disks) - no percentage yet, but it IS syncing.
+_MDSTAT_RESYNC_RE = re.compile(r"(resync|recovery|reshape|check)\s*=\s*(?:([\d.]+)%|(DELAYED|PENDING))")
+_MDSTAT_FINISH_RE = re.compile(r"finish=([\d.]+)min")
+_MDSTAT_SPEED_RE = re.compile(r"speed=(\d+)K/sec")
 
 
 _MD_LEVEL_NAMES = {"linear", "raid0", "raid1", "raid4", "raid5", "raid6", "raid10", "multipath", "faulty"}
@@ -361,11 +366,21 @@ def _parse_mdstat(mdstat_path: str = "/proc/mdstat") -> dict[str, dict[str, Any]
                 "members_raw": members_raw,
                 "progress_percent": None,
                 "progress_action": None,
+                "progress_waiting": False,
+                "progress_finish_min": None,
+                "progress_speed_kib": None,
             }
             continue
         if current and (match := _MDSTAT_RESYNC_RE.search(line)):
             arrays[current]["progress_action"] = match.group(1)
-            arrays[current]["progress_percent"] = float(match.group(2))
+            if match.group(2) is not None:
+                arrays[current]["progress_percent"] = float(match.group(2))
+            else:
+                arrays[current]["progress_waiting"] = True
+            if finish := _MDSTAT_FINISH_RE.search(line):
+                arrays[current]["progress_finish_min"] = float(finish.group(1))
+            if speed := _MDSTAT_SPEED_RE.search(line):
+                arrays[current]["progress_speed_kib"] = int(speed.group(1))
     return arrays
 
 
@@ -386,6 +401,9 @@ def get_raid_arrays() -> list[dict[str, Any]]:
             "active": info["active"],
             "progress_percent": info["progress_percent"],
             "progress_action": info["progress_action"],
+            "progress_waiting": info.get("progress_waiting", False),
+            "progress_finish_min": info.get("progress_finish_min"),
+            "progress_speed_kib": info.get("progress_speed_kib"),
             "array_state": None,
             "num_devices": None,
             "working_devices": None,
@@ -504,7 +522,7 @@ def get_raid_arrays() -> list[dict[str, Any]]:
             # disk temperature, say), not the same red as something
             # actually failed.
             entry["health"] = "warning"
-        elif entry["progress_percent"] is not None:
+        elif entry["progress_percent"] is not None or entry["progress_waiting"]:
             entry["health"] = "warning"
         elif state in ("clean", "active"):
             entry["health"] = "ok"

@@ -18,7 +18,7 @@ from flask import Flask, jsonify, redirect, render_template, request, session, u
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, disk_labels, layout, raid_mutate, system_update
+from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, disk_labels, layout, raid_mutate, system_update, state_store
 
 # Every account that gets SMB access lands here by default - removable
 # afterward like any other group (just uncheck it in the edit form).
@@ -228,9 +228,40 @@ def dashboard():
     return render_template("dashboard.html")
 
 
+SYNC_STATE_FILE = "raid_sync_state.json"
+
+
+def _track_sync_completion(raid: list[dict]) -> None:
+    """Writes a "sync finished" entry to the ops log when an array that
+    was syncing on the previous poll no longer is. There is no
+    background worker in this app, so this runs off /api/status polling:
+    with the panel closed the entry appears on the next visit, stamped
+    with the time it was NOTICED, not the exact finish. An array that
+    simply vanished (deleted/stopped mid-sync) is not "finished"."""
+    try:
+        now = {
+            a["name"]: a.get("progress_action") or "resync"
+            for a in raid
+            if a.get("progress_percent") is not None or a.get("progress_waiting")
+        }
+        previous = state_store.load(SYNC_STATE_FILE, default={}) or {}
+        if previous == now:
+            return
+        present = {a["name"] for a in raid}
+        for name, action in previous.items():
+            if name not in now and name in present:
+                oplog.log_event("raid", "sync_finished", "success", params={"array": name, "action": action})
+        state_store.save(SYNC_STATE_FILE, now)
+    except Exception:
+        # Bookkeeping must never take the dashboard's main data call down.
+        pass
+
+
 @app.route("/api/status")
 def api_status():
-    return jsonify(monitor.get_full_status())
+    status = monitor.get_full_status()
+    _track_sync_completion(status.get("raid") or [])
+    return jsonify(status)
 
 
 @app.route("/api/disks/manageable")

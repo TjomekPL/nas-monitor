@@ -344,7 +344,9 @@ def list_manageable_raid_arrays() -> list[dict[str, Any]]:
             # array is not something any real system does or a sane
             # admin would want, degraded or not.
             "is_degraded": bool(arr.get("is_degraded")),
-            "is_syncing": arr.get("progress_percent") is not None,
+            "is_syncing": arr.get("progress_percent") is not None or bool(arr.get("progress_waiting")),
+            "progress_percent": arr.get("progress_percent"),
+            "progress_action": arr.get("progress_action"),
         })
     return arrays
 

@@ -290,6 +290,49 @@ if __name__ == "__main__":
     unittest.main()
 
 
+from nas_monitor.app import _track_sync_completion as _real_track_sync_completion
+
+
+class TestSyncCompletionTracking(unittest.TestCase):
+    """The autouse conftest stub replaces app._track_sync_completion; this
+    class uses the real function, imported above before any stubbing."""
+
+    def _run(self, previous, raid):
+        saved = {}
+        with mock.patch.object(app_module.state_store, "load", return_value=previous), \
+             mock.patch.object(app_module.state_store, "save", side_effect=lambda f, d: saved.update(d)) as mock_save, \
+             mock.patch.object(app_module.oplog, "log_event") as mock_log:
+            _real_track_sync_completion(raid)
+        return mock_log, mock_save, saved
+
+    def test_finished_sync_is_logged_once_and_state_cleared(self):
+        mock_log, _, saved = self._run({"md0": "resync"}, [{"name": "md0", "progress_percent": None}])
+        mock_log.assert_called_once_with("raid", "sync_finished", "success", params={"array": "md0", "action": "resync"})
+        self.assertEqual(saved, {})
+
+    def test_still_syncing_logs_nothing_and_updates_state(self):
+        mock_log, _, saved = self._run({}, [{"name": "md0", "progress_percent": 5.0, "progress_action": "recovery"}])
+        mock_log.assert_not_called()
+        self.assertEqual(saved, {"md0": "recovery"})
+
+    def test_delayed_sync_counts_as_syncing(self):
+        mock_log, _, saved = self._run({}, [{"name": "md1", "progress_percent": None, "progress_waiting": True, "progress_action": "resync"}])
+        mock_log.assert_not_called()
+        self.assertEqual(saved, {"md1": "resync"})
+
+    def test_array_that_vanished_is_not_reported_as_finished(self):
+        mock_log, _, _ = self._run({"md0": "resync"}, [])
+        mock_log.assert_not_called()
+
+    def test_unchanged_state_is_not_rewritten(self):
+        _, mock_save, _ = self._run({"md0": "resync"}, [{"name": "md0", "progress_percent": 50.0, "progress_action": "resync"}])
+        mock_save.assert_not_called()
+
+    def test_bookkeeping_failure_never_raises(self):
+        with mock.patch.object(app_module.state_store, "load", side_effect=OSError("disk")):
+            _real_track_sync_completion([{"name": "md0"}])
+
+
 class TestCsrfOriginCheck(unittest.TestCase):
     def setUp(self):
         app_module.app.config["TESTING"] = True

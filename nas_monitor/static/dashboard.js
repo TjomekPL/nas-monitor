@@ -497,6 +497,83 @@ function emptyState(container, text) {
 let lastRaidData = [];
 let lastDisksData = [];
 
+// ---- RAID sync progress ------------------------------------------------
+let prevSyncing = null; // Map(array name -> action) from the previous refresh
+let syncPollTimer = null;
+
+function raidIsSyncing(a) {
+  return (a.progress_percent !== null && a.progress_percent !== undefined) || !!a.progress_waiting;
+}
+
+function syncActionName(action) {
+  const key = `ui.raidCard.action_${action}`;
+  const text = t(key);
+  return text === key ? action : text;
+}
+
+function formatEtaMinutes(min) {
+  if (min < 1) return "<1 min";
+  if (min < 60) return `${Math.round(min)} min`;
+  return `${Math.floor(min / 60)} h ${Math.round(min % 60)} min`;
+}
+
+// "Synchronizacja 34.5%" + a bar + "do końca ok. 12 min · 85 MiB/s".
+function buildSyncProgress(arr) {
+  const frag = document.createDocumentFragment();
+  const action = syncActionName(arr.progress_action || "resync");
+  const text = document.createElement("span");
+  if (arr.progress_percent === null || arr.progress_percent === undefined) {
+    text.textContent = `${action}: ${t("ui.raidCard.syncWaiting")}`;
+    frag.appendChild(text);
+    return frag;
+  }
+  text.textContent = `${action} ${arr.progress_percent.toFixed(1)}%`;
+  frag.appendChild(text);
+  const bar = document.createElement("div");
+  bar.className = "sync-bar" + (arr.progress_action === "recovery" ? " recovery" : "");
+  const fill = document.createElement("div");
+  fill.className = "sync-bar-fill";
+  fill.style.width = `${Math.min(100, Math.max(0, arr.progress_percent))}%`;
+  bar.appendChild(fill);
+  frag.appendChild(bar);
+  const bits = [];
+  if (arr.progress_finish_min !== null && arr.progress_finish_min !== undefined) bits.push(t("ui.raidCard.syncEta", { time: formatEtaMinutes(arr.progress_finish_min) }));
+  if (arr.progress_speed_kib) bits.push(`${formatBytesIec(arr.progress_speed_kib * 1024)}/s`);
+  if (bits.length) {
+    const detail = document.createElement("small");
+    detail.className = "sync-detail";
+    detail.textContent = bits.join(" · ");
+    frag.appendChild(detail);
+  }
+  return frag;
+}
+
+// Polls fast (3 s) only while something is actually syncing, and says
+// so once when an array settles - initial syncs of small arrays are
+// over well inside the normal 20 s refresh and would otherwise never
+// be seen at all.
+function trackSyncing(raid) {
+  const now = new Map(raid.filter(raidIsSyncing).map((a) => [a.name, a.progress_action || "resync"]));
+  let finished = false;
+  if (prevSyncing) {
+    for (const name of prevSyncing.keys()) {
+      if (!now.has(name) && raid.some((a) => a.name === name)) {
+        showToast(t("msg.syncFinished", { array: name }));
+        finished = true;
+      }
+    }
+  }
+  prevSyncing = now;
+  if (finished) loadRawDisks();
+  if (now.size && !syncPollTimer) {
+    syncPollTimer = setTimeout(async () => {
+      syncPollTimer = null;
+      await refresh();
+      await loadRawDisks();
+    }, 3000);
+  }
+}
+
 function renderRaid(arrays) {
   raidContainer.innerHTML = "";
   if (!arrays.length) {
@@ -532,11 +609,11 @@ function renderRaid(arrays) {
     }
 
     const progressRow = node.querySelector(".progress-row");
-    if (arr.progress_percent !== null && arr.progress_percent !== undefined) {
+    if (raidIsSyncing(arr)) {
       progressRow.classList.add("visible");
       node.querySelector(".progress-label").textContent = t("ui.raidCard.progress");
       const progressEl = node.querySelector(".progress");
-      progressEl.textContent = `${arr.progress_action} ${arr.progress_percent.toFixed(1)}%`;
+      progressEl.replaceChildren(buildSyncProgress(arr));
       // "recovery" specifically (not "resync"/"reshape"/"check") means
       // the array was actually missing a member and is rebuilding onto
       // a replacement right now - a genuinely more urgent moment than a
@@ -898,6 +975,7 @@ async function refresh() {
     renderDisks(lastDisksData);
     if (diskCardsTabContainer) renderDisks(lastDisksData, diskCardsTabContainer, "disks-tab-cards");
     renderHealthAlert(lastRaidData, lastDisksData);
+    trackSyncing(lastRaidData);
     lastUpdatedEl.textContent = t("msg.lastUpdated", { time: new Date().toLocaleTimeString(localeForLang(), { hour12: false }) });
     connDot.classList.remove("stale");
   } catch (err) {
@@ -970,6 +1048,7 @@ function renderRawDisks(disks) {
   // rejects these regardless, in case this table isn't the caller.
   const NON_REDUNDANT_LEVELS = new Set(["raid0", "linear"]);
   const levelByArray = new Map(arrays.map((a) => [a.name, (a.level || "").toLowerCase()]));
+  const syncByArray = new Map(arrays.filter((a) => a.is_syncing).map((a) => [a.name, a]));
   // Only TOP-LEVEL arrays start their own group - an array that is
   // itself a member of a parent array (nested RAID: two RAID0s
   // mirrored into a RAID1 on top is a real, supported case now) gets
@@ -1159,6 +1238,15 @@ function renderRawDisks(disks) {
       actions.appendChild(deleteArrBtn);
     }
 
+    // A syncing array (and each of its members) says so right in its
+    // status cell, ahead of whatever else the row shows.
+    const syncInfo = d.transport === "raid" ? (d.is_syncing ? d : null) : (d.raid_array ? syncByArray.get(d.raid_array) : null);
+    if (syncInfo) {
+      const label = syncInfo.progress_percent !== null && syncInfo.progress_percent !== undefined
+        ? t("ui.rawDisks.statusSyncing", { action: syncActionName(syncInfo.progress_action || "resync"), percent: syncInfo.progress_percent.toFixed(0) })
+        : t("ui.rawDisks.statusSyncingWaiting", { action: syncActionName(syncInfo.progress_action || "resync") });
+      statusCell.insertAdjacentHTML("afterbegin", `<span class="pill pill-warn">${label}</span> `);
+    }
     row.appendChild(statusCell);
     row.appendChild(actions);
     tbody.appendChild(row);
