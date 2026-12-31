@@ -86,7 +86,8 @@ się do kontenera bez takiego dostępu.
   albo wszystkich (`apt-get upgrade`, nigdy `dist-upgrade` - nic nie usuwa).
   Pliki konfiguracyjne pakietów zostają bez zmian (`--force-confold`).
 - Jeśli apt nie może zrzucić uprawnień do użytkownika `_apt` (błąd `seteuid
-  42 failed`), panel ponawia próbę z `APT::Sandbox::User=root`.
+  42 failed`), panel ponawia próbę z `APT::Sandbox::User=root`. Unit nadaje
+  też usłudze `CAP_SETUID`/`CAP_SETGID` jako ambient, co usuwa przyczynę.
 - Status widoczny też w pasku stanu (klik otwiera zakładkę). Sprawdzanie co
   6 godz. oraz po wejściu w zakładkę.
 

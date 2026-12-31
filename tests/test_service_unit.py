@@ -33,3 +33,11 @@ def test_options_that_break_features_are_absent():
 
 def test_bind_placeholder_kept_for_install_sh():
     assert "__BIND_ADDR__" in open(UNIT, encoding="utf-8").read()
+
+
+def test_setuid_setgid_are_ambient_so_apt_can_drop_privileges():
+    d = _directives()
+    ambient = d.get("AmbientCapabilities", "")
+    assert "CAP_SETUID" in ambient and "CAP_SETGID" in ambient
+    bounding = d.get("CapabilityBoundingSet", "")
+    assert "CAP_SETUID" not in bounding and "CAP_SETGID" not in bounding

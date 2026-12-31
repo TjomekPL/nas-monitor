@@ -53,6 +53,13 @@ RestrictSUIDSGID=true
 ProtectClock=true
 SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Observed on the real NAS: the running process had CAP_SETUID/SETGID
+# missing from its effective set even though the bounding set allowed
+# them, so apt could not drop to its _apt user ("seteuid 42 failed").
+# Asking for them as ambient capabilities restores them (verified via
+# CapEff in /proc/<pid>/status). The panel itself never switches users;
+# this is for the apt/dpkg children it spawns.
+AmbientCapabilities=CAP_SETUID CAP_SETGID
 CapabilityBoundingSet=~CAP_SYS_TIME CAP_SYS_BOOT CAP_SYS_PACCT CAP_BPF CAP_PERFMON CAP_SYSLOG CAP_WAKE_ALARM CAP_SYS_TTY_CONFIG CAP_LINUX_IMMUTABLE CAP_MAC_ADMIN CAP_MAC_OVERRIDE
 
 [Install]
