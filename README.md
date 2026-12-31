@@ -77,6 +77,10 @@ się do kontenera bez takiego dostępu.
   po 30s, jeśli zmiana nie zostanie potwierdzona - zabezpieczenie przed
   odcięciem się od własnego dashboardu.
 
+**Formatowanie** - nowe systemy plików ext4 powstają bez rezerwy 5% dla roota
+(`mkfs.ext4 -m 0`), bo na woluminie z danymi to tylko stracone miejsce; dotyczy
+pojedynczych dysków i macierzy.
+
 **Aktualizacje** - osobna zakładka z konsolą na żywo:
 - Aplikacja sama się aktualizuje z GitHuba (`git fetch` + `reset --hard`,
   potem `install.sh` w tle); przebieg instalacji widać w konsoli, a strona

@@ -55,6 +55,14 @@ _MKFS_FORCE_ARGS = {
     "exfat": [],  # mkfs.exfat (exfatprogs) has no such safety check to override
 }
 
+# ext4 reserves 5% of the filesystem for root by default - meant for a
+# system disk where a full disk must not lock root out. On a data volume
+# (Samba writes as ordinary users) it is just lost space - ~2.5 TB on a
+# 50 TB array - so new ext4 filesystems get no reserve. (-m 0)
+_MKFS_EXTRA_ARGS = {
+    "ext4": ["-m", "0"],
+}
+
 
 def _disk_name(device_or_partition: str) -> str:
     """"/dev/sda1" -> "sda", "/dev/nvme0n1p1" -> "nvme0n1",
@@ -750,7 +758,7 @@ def format_disk(device: str, filesystem: str, label: str = "", auto_mount: bool 
             continue
         return errors.command_failed(result, err, out, code, "wipefs")
 
-    mkfs_args = [mkfs_path, *_MKFS_FORCE_ARGS[filesystem]]
+    mkfs_args = [mkfs_path, *_MKFS_FORCE_ARGS[filesystem], *_MKFS_EXTRA_ARGS.get(filesystem, [])]
     if label:
         mkfs_args += ["-L", label]
     mkfs_args.append(partition)

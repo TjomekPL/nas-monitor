@@ -1064,6 +1064,29 @@ class TestFormatDisk(unittest.TestCase):
             mkfs_call = next(c for c in mock_run.call_args_list if os.path.basename(c.args[0][0]) == f"mkfs.{fs}")
             self.assertIn(expected_flag, mkfs_call.args[0], fs)
 
+    def test_ext4_is_created_without_root_reserved_space(self):
+        def mkfs_args(fs):
+            responses = {
+                "findmnt": (0, "/dev/sda2\n", ""),
+                "lsblk": _lsblk_handler,
+                "wipefs": (0, "", ""),
+                "parted": (0, "", ""),
+                f"mkfs.{fs}": (0, "", ""),
+            }
+            with mock.patch.object(disk_mutate.system_tools, "find_binary", side_effect=_fake_find_binary), \
+                 mock.patch.object(disk_mutate.system_tools, "run", side_effect=_fake_run_factory(responses)) as mock_run, \
+                 mock.patch.object(disk_mutate.monitor, "list_disks", return_value=DISKS), \
+                 mock.patch.object(disk_mutate.monitor, "get_raid_arrays", return_value=[]), \
+                 mock.patch.object(disk_mutate.os.path, "exists", side_effect=_partition_exists_stub):
+                self.assertTrue(disk_mutate.format_disk("/dev/sdc", fs, label="dane")["success"])
+            return next(c for c in mock_run.call_args_list if os.path.basename(c.args[0][0]) == f"mkfs.{fs}").args[0]
+
+        ext4 = mkfs_args("ext4")
+        self.assertEqual(ext4[ext4.index("-m") + 1], "0")
+        # -m is ext-only: xfs/btrfs must not get it
+        self.assertNotIn("-m", mkfs_args("xfs"))
+        self.assertNotIn("-m", mkfs_args("btrfs"))
+
     def test_parted_failure_stops_before_mkfs(self):
         responses = {
             "findmnt": (0, "/dev/sda2\n", ""),
