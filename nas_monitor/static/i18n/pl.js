@@ -340,7 +340,7 @@ window.NAS_I18N.pl = {
       updateAvailableStatus: "Dostępna aktualizacja: {version}",
       notGitManaged: "Ta instalacja nie jest jeszcze zarządzana przez git - uruchom raz ręcznie sudo ./install.sh, żeby włączyć aktualizacje z panelu.",
       applyAppBtn: "Zainstaluj aktualizację {version}",
-      applyingApp: "Instaluję aktualizację i restartuję usługę - strona odświeży się automatycznie.",
+      applyingApp: "Instaluję aktualizację - przebieg w konsoli poniżej, strona odświeży się po zakończeniu.",
       systemHeading: "Pakiety systemowe",
       systemUpToDate: "System jest aktualny.",
       systemAvailable: "Dostępnych aktualizacji: {count}",
@@ -359,6 +359,7 @@ window.NAS_I18N.pl = {
       consoleDoneOk: "Zakończono pomyślnie.",
       consoleDoneFail: "Zakończono z błędem (kod {code}). Szczegóły w konsoli.",
       consoleDoneReboot: "Zakończono. Wymagany restart systemu.",
+      consoleAppDone: "Aktualizacja zakończona pomyślnie - strona odświeży się za chwilę.",
       consoleConnectionLost: "Usługa restartuje się...",
     },
     network: {
@@ -612,6 +613,7 @@ window.NAS_I18N.pl = {
       apply_failed: "Nie udało się zastosować aktualizacji (git reset nie powiódł się)",
       not_git_managed: "Ta instalacja nie jest jeszcze zarządzana przez git - uruchom raz ręcznie sudo ./install.sh, żeby to włączyć",
       incomplete_checkout: "Aktualizacja nie dokończyła się (niekompletne pobranie plików) - uruchom ręcznie sudo ./install.sh, żeby dokończyć i naprawić instalację",
+      start_failed: "Nie udało się uruchomić instalatora aktualizacji: {detail}",
     },
     system_update: {
       apt_missing: "Brak narzędzia apt-get w systemie",

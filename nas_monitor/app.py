@@ -700,7 +700,7 @@ def api_system_update_progress():
 
 @app.route("/api/update/progress")
 def api_update_progress():
-    return jsonify(system_update.read_log(update_manager.SELF_UPDATE_LOG, _offset_arg()))
+    return jsonify(update_manager.get_progress(_offset_arg()))
 
 
 def _general_groups():

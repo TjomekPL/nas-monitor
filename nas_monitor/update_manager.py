@@ -35,6 +35,8 @@ from nas_monitor import system_tools
 APP_DIR = "/opt/nas-monitor"
 BRANCH = "main"
 SELF_UPDATE_LOG = "/var/log/nas-monitor/self-update.log"
+SELF_UPDATE_UNIT = "nas-monitor-selfupdate"
+DONE_MARKER = "=== nas-monitor update finished"
 FETCH_TIMEOUT = 20  # seconds - network call, slower than the local git ops below
 
 
@@ -129,12 +131,64 @@ def apply_update() -> dict[str, Any]:
     # up. install.sh's own restart step is what actually brings gunicorn
     # back, same as the old direct Popen used to (see git history) -
     # nothing here schedules a second one.
-    subprocess.Popen(
-        ["/bin/sh", "-c", f"mkdir -p /var/log/nas-monitor && cd {APP_DIR} && ./install.sh > {SELF_UPDATE_LOG} 2>&1"],
-        start_new_session=True,
+    #
+    # Must NOT be a child of this service: install.sh restarts
+    # nas-monitor as its own step, and a restart kills everything in the
+    # service's cgroup - including a plain child. The log then simply
+    # stopped at "Instalacja usługi systemd..." and the tail of the
+    # output (and any success/failure verdict) never got written. A
+    # transient systemd unit lives outside the cgroup and survives the
+    # restart; a wrapper writes the final verdict line either way.
+    try:
+        os.makedirs(os.path.dirname(SELF_UPDATE_LOG), exist_ok=True)
+        open(SELF_UPDATE_LOG, "w").close()
+    except OSError as exc:
+        return {"success": False, "error_code": "system.io_failed", "error_context": {"path": SELF_UPDATE_LOG, "detail": str(exc)}}
+    script = (
+        f"cd {APP_DIR} && ./install.sh; rc=$?; "
+        f'echo "{DONE_MARKER} (exit=$rc) ==="'
     )
+    systemd_run = system_tools.find_binary("systemd-run")
+    if systemd_run:
+        # --collect: the unit name is free again once it's finished;
+        # a still-running update makes systemd-run itself refuse.
+        cmd = [
+            systemd_run, "--quiet", "--collect", f"--unit={SELF_UPDATE_UNIT}",
+            f"--property=StandardOutput=append:{SELF_UPDATE_LOG}",
+            f"--property=StandardError=append:{SELF_UPDATE_LOG}",
+            "/bin/sh", "-c", script,
+        ]
+        code, _, err = system_tools.run(cmd, timeout=15)
+        if code != 0:
+            return {"success": False, "error_code": "update.start_failed", "error_context": {"detail": err.strip()[:300]}}
+    else:
+        subprocess.Popen(
+            ["/bin/sh", "-c", f"( {script} ) >> {SELF_UPDATE_LOG} 2>&1"],
+            start_new_session=True,
+        )
     return {"success": True, "version": new_version}
 
 
 def _path_exists(path: str) -> bool:
     return os.path.isfile(path)
+
+
+def get_progress(offset: int = 0) -> dict[str, Any]:
+    """Tail of the self-update log by byte offset, plus done/exit_code
+    once the wrapper's final line is in it - the console in the UI keeps
+    polling through the service restart and uses this to show the
+    verdict."""
+    import re
+
+    from nas_monitor import system_update
+
+    result = system_update.read_log(SELF_UPDATE_LOG, offset)
+    try:
+        with open(SELF_UPDATE_LOG, "r", errors="replace") as fh:
+            content = fh.read()
+    except OSError:
+        content = ""
+    match = re.search(re.escape(DONE_MARKER) + r" \(exit=(\d+)\) ===", content)
+    result["done"] = match is not None
+    result["exit_code"] = int(match.group(1)) if match else None
+    return result

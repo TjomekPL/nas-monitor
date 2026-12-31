@@ -340,7 +340,7 @@ window.NAS_I18N.en = {
       updateAvailableStatus: "Update available: {version}",
       notGitManaged: "This install isn't git-managed yet - run sudo ./install.sh once manually to enable updates from this panel.",
       applyAppBtn: "Install update {version}",
-      applyingApp: "Installing the update and restarting the service - the page will refresh automatically.",
+      applyingApp: "Installing the update - progress is in the console below, the page will refresh when it finishes.",
       systemHeading: "System packages",
       systemUpToDate: "The system is up to date.",
       systemAvailable: "Updates available: {count}",
@@ -359,6 +359,7 @@ window.NAS_I18N.en = {
       consoleDoneOk: "Finished successfully.",
       consoleDoneFail: "Finished with an error (code {code}). See the console for details.",
       consoleDoneReboot: "Finished. A system reboot is required.",
+      consoleAppDone: "Update finished successfully - the page will refresh in a moment.",
       consoleConnectionLost: "The service is restarting...",
     },
     network: {
@@ -612,6 +613,7 @@ window.NAS_I18N.en = {
       apply_failed: "Couldn't apply the update (git reset failed)",
       not_git_managed: "This install isn't git-managed yet - run sudo ./install.sh once manually to enable it",
       incomplete_checkout: "The update didn't finish checking out files - run sudo ./install.sh manually to finish and repair the install",
+      start_failed: "Could not start the update installer: {detail}",
     },
     system_update: {
       apt_missing: "apt-get isn't available on this system",

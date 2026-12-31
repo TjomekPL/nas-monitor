@@ -5030,17 +5030,36 @@ async function pollConsole() {
       finishSystemUpdate(data);
       return;
     }
+    if (kind === "app" && data.done && !data.chunk) {
+      finishAppUpdate(data);
+      return;
+    }
   } catch (err) {
     consoleFailures += 1;
     if (kind === "app" && consoleFailures >= 2) {
       // install.sh restarts the service as its last step - the poll
-      // failing is the expected sign it's happening.
+      // failing is the expected sign it's happening. Keep polling: once
+      // the service answers again the rest of the log (and the verdict
+      // line) is still there to read.
       updatesConsoleStatusEl.textContent = t("ui.updates.consoleConnectionLost");
-      waitForRestartThenReload();
-      return;
     }
   }
   consoleTimer = setTimeout(pollConsole, CONSOLE_POLL_MS);
+}
+
+function finishAppUpdate(data) {
+  stopConsolePoll();
+  consoleKind = null;
+  if (data.exit_code === 0) {
+    updatesConsoleStatusEl.textContent = t("ui.updates.consoleAppDone");
+    updatesConsoleStatusEl.classList.remove("update-pending");
+    // new JS/HTML only arrive with a reload; leave the console readable first
+    setTimeout(() => window.location.reload(), 4000);
+    return;
+  }
+  updatesBusy = false;
+  updatesConsoleStatusEl.textContent = t("ui.updates.consoleDoneFail", { code: data.exit_code === null ? "?" : data.exit_code });
+  syncUpdateButtons();
 }
 
 function finishSystemUpdate(data) {
@@ -5121,23 +5140,6 @@ async function checkForUpdate() {
   } catch (err) {
     updateErrorEl.textContent = t("err._unknown");
   }
-}
-
-function waitForRestartThenReload() {
-  // install.sh runs in the background after apply_update() returns (see
-  // update_manager.py) and restarts the service as its own last step -
-  // that can take anywhere from a few seconds to a couple of minutes
-  // depending on whether new system packages need downloading, so this
-  // polls indefinitely rather than giving up after a fixed number of
-  // tries. Reloads every open tab once the service answers again, so
-  // none of them keep running stale JS against an already-updated
-  // backend.
-  const poll = () => {
-    fetch("/api/auth/status")
-      .then(() => window.location.reload())
-      .catch(() => setTimeout(poll, 1500));
-  };
-  setTimeout(poll, 2500);
 }
 
 async function applyUpdate() {

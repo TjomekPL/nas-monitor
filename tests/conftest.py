@@ -34,3 +34,9 @@ def _no_real_system_update(monkeypatch, tmp_path):
     monkeypatch.setattr(system_update, "LOG_DIR", str(tmp_path))
     monkeypatch.setattr(system_update, "LOG_PATH", str(tmp_path / "system-update.log"))
     monkeypatch.setattr(system_update, "_spawn", lambda script: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_self_update_log(monkeypatch, tmp_path):
+    from nas_monitor import update_manager
+    monkeypatch.setattr(update_manager, "SELF_UPDATE_LOG", str(tmp_path / "self-update.log"))

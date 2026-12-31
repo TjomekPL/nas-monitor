@@ -83,8 +83,9 @@ pojedynczych dysków i macierzy.
 
 **Aktualizacje** - osobna zakładka z konsolą na żywo:
 - Aplikacja sama się aktualizuje z GitHuba (`git fetch` + `reset --hard`,
-  potem `install.sh` w tle); przebieg instalacji widać w konsoli, a strona
-  odświeża się po restarcie usługi.
+  potem `install.sh` jako osobna jednostka systemd, żeby restart usługi go nie
+  przerwał); przebieg widać w konsoli razem z końcowym potwierdzeniem
+  (kod wyniku), a strona odświeża się po udanej aktualizacji.
 - Aktualizacje systemowe (apt) - lista pakietów (stara i nowa wersja, znacznik
   bezpieczeństwa), instalacja zaznaczonych (`apt-get install --only-upgrade`)
   albo wszystkich (`apt-get upgrade`, nigdy `dist-upgrade` - nic nie usuwa).
