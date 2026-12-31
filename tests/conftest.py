@@ -24,3 +24,13 @@ def _no_real_mdadm_persist(monkeypatch):
 def _no_real_sync_tracking(monkeypatch):
     from nas_monitor import app as app_module
     monkeypatch.setattr(app_module, "_track_sync_completion", lambda raid: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_system_update(monkeypatch, tmp_path):
+    """The suite POSTs to /api/system-update/apply (fuzzing) - that must
+    never start a real `apt-get upgrade` or write the real log."""
+    from nas_monitor import system_update
+    monkeypatch.setattr(system_update, "LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(system_update, "LOG_PATH", str(tmp_path / "system-update.log"))
+    monkeypatch.setattr(system_update, "_spawn", lambda script: None)

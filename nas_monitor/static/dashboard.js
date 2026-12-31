@@ -275,19 +275,6 @@ async function openAccountDialog() {
     // forms below will just surface their own errors on submit
   }
   accountDialog.showModal();
-  // Real report: removing the manual "check" buttons on the
-  // assumption that opening this dialog already re-checked (his
-  // original reasoning for wanting the buttons gone) broke that
-  // assumption too when the periodic-timer-only redesign landed -
-  // left with neither a button nor an on-open check. Shows whatever
-  // the last background check found immediately (avoids a blank
-  // flash), then fires a fresh check for both right away too - the
-  // background timer stays as well, so the statusbar keeps
-  // itself current even when this dialog is never opened.
-  if (lastUpdateCheck) renderUpdateInfo(lastUpdateCheck);
-  if (lastSystemUpdateCheck) renderSystemUpdateInfo(lastSystemUpdateCheck);
-  checkForUpdate();
-  checkForSystemUpdate();
 }
 
 accountToggleBtn.addEventListener("click", openAccountDialog);
@@ -404,6 +391,7 @@ const tabRefreshFns = {
   certs: () => loadSshKeys(),
   shares: () => loadShares(),
   network: () => loadNetwork(),
+  updates: () => { checkForUpdate(); checkForSystemUpdate(); },
   log: () => loadLog(),
 };
 
@@ -4600,6 +4588,8 @@ function rerenderEverything() {
   if (lastNetworkData) renderNetwork(lastNetworkData);
   renderLog(lastLogEvents);
   if (lastUpdateCheck) renderUpdateInfo(lastUpdateCheck);
+  if (lastSystemUpdateCheck) renderSystemUpdateInfo(lastSystemUpdateCheck);
+  updatesConsoleEl.dataset.placeholder = t("ui.updates.consoleIdle");
 }
 
 // --------------------------------------------------------------------
@@ -4957,28 +4947,142 @@ async function loadStatusbar() {
 }
 
 // --------------------------------------------------------------------
-// Update check/apply - version shown in the statusbar, checked once on
-// load and then on the same background timer as the system
-// update check below (no manual "check" button anymore - his explicit
-// ask, both used to have one and it read as redundant with the
-// automatic checking). Each check does a real `git fetch` against
-// GitHub on the backend, so - unlike the rest of the statusbar - this
-// isn't polled continuously.
+// Updates tab - system (apt) packages and nas-monitor itself. Both
+// kinds install in a detached background process on the server; the
+// console below tails their log (system-update.log / self-update.log)
+// by byte offset, so each poll only fetches what's new. The statusbar
+// "System / Aplikacja" segment shows the result of the same checks and
+// opens this tab on click. Each check does a real `apt-get update` /
+// `git fetch`, so - unlike the rest of the statusbar - they're not
+// polled continuously (see UPDATE_CHECK_INTERVAL_MS below).
 // --------------------------------------------------------------------
 
 const updateStatusTextEl = document.getElementById("update-status-text");
 const updateErrorEl = document.getElementById("update-error");
 const updateApplyBtn = document.getElementById("update-apply-btn");
+const systemUpdateStatusTextEl = document.getElementById("system-update-status-text");
+const systemUpdateErrorEl = document.getElementById("system-update-error");
+const systemUpdateSelectedBtn = document.getElementById("system-update-selected-btn");
+const systemUpdateAllBtn = document.getElementById("system-update-all-btn");
+const systemUpdateSelectAll = document.getElementById("system-update-select-all");
+const systemUpdateTableWrap = document.getElementById("system-update-table-wrap");
+const systemUpdateTbody = document.getElementById("system-update-tbody");
+const updatesRebootBanner = document.getElementById("updates-reboot-banner");
+const updatesRecheckBtn = document.getElementById("updates-recheck-btn");
+const updatesConsoleEl = document.getElementById("updates-console");
+const updatesConsoleStatusEl = document.getElementById("updates-console-status");
 const statusbarVersionBtn = document.getElementById("statusbar-version-btn");
 const statusbarAppVal = document.getElementById("statusbar-app-val");
+const statusbarSystemVal = document.getElementById("statusbar-system-val");
+
+updatesConsoleEl.dataset.placeholder = t("ui.updates.consoleIdle");
+const CONSOLE_MAX_CHARS = 200000;
+const CONSOLE_POLL_MS = 1500;
 
 let lastUpdateCheck = null;
+let lastSystemUpdateCheck = null;
+let updatesBusy = false; // an install (system or app) is in progress
+let consoleKind = null; // "system" | "app" while the console is tailing a log
+let consoleOffset = 0;
+let consoleTimer = null;
+let consoleFailures = 0;
+const selectedPackages = new Set();
+
+function consoleAppend(text, reset) {
+  if (reset) updatesConsoleEl.textContent = "";
+  if (!text) return;
+  const atBottom = updatesConsoleEl.scrollHeight - updatesConsoleEl.scrollTop - updatesConsoleEl.clientHeight < 40;
+  let content = updatesConsoleEl.textContent + text;
+  if (content.length > CONSOLE_MAX_CHARS) content = content.slice(content.length - CONSOLE_MAX_CHARS);
+  updatesConsoleEl.textContent = content;
+  if (atBottom) updatesConsoleEl.scrollTop = updatesConsoleEl.scrollHeight;
+}
+
+function stopConsolePoll() {
+  if (consoleTimer) clearTimeout(consoleTimer);
+  consoleTimer = null;
+}
+
+function startConsole(kind, { clear = true } = {}) {
+  stopConsolePoll();
+  consoleKind = kind;
+  consoleOffset = 0;
+  consoleFailures = 0;
+  if (clear) updatesConsoleEl.textContent = "";
+  const title = kind === "system" ? t("ui.updates.consoleSystemTitle") : t("ui.updates.consoleAppTitle");
+  updatesConsoleStatusEl.textContent = `${title} - ${t("ui.updates.consoleRunning")}`;
+  updatesConsoleStatusEl.classList.add("update-pending");
+  consoleTimer = setTimeout(pollConsole, 400);
+}
+
+async function pollConsole() {
+  consoleTimer = null;
+  const kind = consoleKind;
+  if (!kind) return;
+  const url = kind === "system" ? "/api/system-update/progress" : "/api/update/progress";
+  try {
+    const res = await fetch(`${url}?offset=${consoleOffset}`);
+    const data = await res.json();
+    consoleFailures = 0;
+    consoleAppend(data.chunk, data.reset);
+    consoleOffset = data.next_offset || 0;
+    if (kind === "system" && data.done && !data.chunk) {
+      finishSystemUpdate(data);
+      return;
+    }
+  } catch (err) {
+    consoleFailures += 1;
+    if (kind === "app" && consoleFailures >= 2) {
+      // install.sh restarts the service as its last step - the poll
+      // failing is the expected sign it's happening.
+      updatesConsoleStatusEl.textContent = t("ui.updates.consoleConnectionLost");
+      waitForRestartThenReload();
+      return;
+    }
+  }
+  consoleTimer = setTimeout(pollConsole, CONSOLE_POLL_MS);
+}
+
+function finishSystemUpdate(data) {
+  stopConsolePoll();
+  consoleKind = null;
+  updatesBusy = false;
+  updatesConsoleStatusEl.classList.toggle("update-pending", !!data.reboot_required);
+  if (data.exit_code === 0) {
+    updatesConsoleStatusEl.textContent = data.reboot_required ? t("ui.updates.consoleDoneReboot") : t("ui.updates.consoleDoneOk");
+  } else {
+    updatesConsoleStatusEl.textContent = t("ui.updates.consoleDoneFail", { code: data.exit_code === null ? "?" : data.exit_code });
+  }
+  selectedPackages.clear();
+  checkForSystemUpdate();
+}
+
+function syncUpdateButtons() {
+  const data = lastSystemUpdateCheck;
+  const packages = data && data.packages ? data.packages : [];
+  const selected = packages.filter((p) => selectedPackages.has(p.name)).length;
+  systemUpdateSelectedBtn.textContent = t("ui.updates.installSelectedBtn", { count: selected });
+  systemUpdateSelectedBtn.style.display = packages.length ? "" : "none";
+  systemUpdateSelectedBtn.disabled = updatesBusy || selected === 0;
+  systemUpdateAllBtn.textContent = t("ui.updates.installAllBtn", { count: packages.length });
+  systemUpdateAllBtn.style.display = packages.length ? "inline-block" : "none";
+  systemUpdateAllBtn.disabled = updatesBusy;
+  systemUpdateSelectAll.checked = packages.length > 0 && selected === packages.length;
+  systemUpdateSelectAll.indeterminate = selected > 0 && selected < packages.length;
+  systemUpdateSelectAll.disabled = updatesBusy;
+  systemUpdateSelectAll.setAttribute("aria-label", t("ui.updates.selectAll"));
+  systemUpdateTbody.querySelectorAll("input[type=checkbox]").forEach((cb) => (cb.disabled = updatesBusy));
+  updatesRecheckBtn.disabled = updatesBusy;
+  const app = lastUpdateCheck;
+  if (app && app.update_available) updateApplyBtn.disabled = updatesBusy;
+}
 
 function renderUpdateInfo(data) {
   lastUpdateCheck = data;
+  updateErrorEl.textContent = "";
   if (!data.git_managed) {
     statusbarAppVal.textContent = "\u2013";
-    updateStatusTextEl.textContent = t("ui.accountDialog.notGitManaged");
+    updateStatusTextEl.textContent = t("ui.updates.notGitManaged");
     updateStatusTextEl.classList.remove("update-pending");
     updateApplyBtn.style.display = "none";
     return;
@@ -4991,24 +5095,20 @@ function renderUpdateInfo(data) {
     updateApplyBtn.style.display = "none";
     return;
   }
-  updateErrorEl.textContent = "";
 
   if (data.update_available) {
-    // Same button/segment the version always lived in (his explicit
-    // ask: two compact lines, System/Aplikacja, no separate badges or
-    // columns) - the version text itself becomes "aktualizacja" as the
-    // signal, styled distinctly, rather than a separate pill next to it.
     statusbarAppVal.textContent = t("ui.statusbar.updateAvailable");
     statusbarAppVal.classList.add("update-pending");
-    updateStatusTextEl.textContent = t("ui.accountDialog.updateAvailableStatus", { version: data.latest_version || "?" });
+    updateStatusTextEl.textContent = t("ui.updates.updateAvailableStatus", { version: data.latest_version || "?" }) +
+      (data.current_version ? ` (${t("ui.updates.appCurrent")}: ${data.current_version})` : "");
     updateStatusTextEl.classList.add("update-pending");
     updateApplyBtn.style.display = "inline-block";
-    updateApplyBtn.textContent = t("ui.accountDialog.applyUpdateBtn", { version: data.latest_version || "?" });
-    updateApplyBtn.disabled = false;
+    updateApplyBtn.textContent = t("ui.updates.applyAppBtn", { version: data.latest_version || "?" });
+    updateApplyBtn.disabled = updatesBusy;
   } else {
     statusbarAppVal.textContent = data.current_version || "\u2013";
     statusbarAppVal.classList.remove("update-pending");
-    updateStatusTextEl.textContent = t("ui.accountDialog.upToDate", { version: data.current_version || "?" });
+    updateStatusTextEl.textContent = t("ui.updates.upToDate", { version: data.current_version || "?" });
     updateStatusTextEl.classList.remove("update-pending");
     updateApplyBtn.style.display = "none";
   }
@@ -5017,8 +5117,7 @@ function renderUpdateInfo(data) {
 async function checkForUpdate() {
   try {
     const res = await fetch("/api/update/check");
-    const data = await res.json();
-    renderUpdateInfo(data);
+    renderUpdateInfo(await res.json());
   } catch (err) {
     updateErrorEl.textContent = t("err._unknown");
   }
@@ -5042,141 +5141,172 @@ function waitForRestartThenReload() {
 }
 
 async function applyUpdate() {
-  updateApplyBtn.disabled = true;
+  updatesBusy = true;
+  syncUpdateButtons();
   updateErrorEl.textContent = "";
-  updateStatusTextEl.textContent = t("ui.accountDialog.applyingUpdate");
   try {
     const res = await fetch("/api/update/apply", { method: "POST" });
     const data = await res.json();
     if (!data.success) {
       updateErrorEl.textContent = window.i18n.errorText(data.error_code, data.error_context);
-      updateApplyBtn.disabled = false;
+      updatesBusy = false;
+      syncUpdateButtons();
       return;
     }
-    updateStatusTextEl.textContent = t("ui.accountDialog.applySuccess", { version: data.version || "?" });
-    waitForRestartThenReload();
+    updateStatusTextEl.textContent = t("ui.updates.applyingApp");
+    startConsole("app");
   } catch (err) {
     updateErrorEl.textContent = t("err._unknown");
-    updateApplyBtn.disabled = false;
+    updatesBusy = false;
+    syncUpdateButtons();
   }
 }
 
 updateApplyBtn.addEventListener("click", applyUpdate);
-statusbarVersionBtn.addEventListener("click", openAccountDialog);
+statusbarVersionBtn.addEventListener("click", () => activateTab("updates", { refresh: true }));
 
-// --------------------------------------------------------------------
-// System (apt) updates - the OS-level counterpart to the app-update
-// block above. Same overall shape (apply hands off to a detached
-// background process), but progress is polled via a log-tail endpoint
-// instead of "wait for the service to come back" - apt-get upgrade
-// doesn't restart nas-monitor's own service, so that signal doesn't
-// apply here.
-// --------------------------------------------------------------------
+function renderPackageRows(packages) {
+  systemUpdateTbody.textContent = "";
+  for (const pkg of packages) {
+    const tr = document.createElement("tr");
+    const tdCheck = document.createElement("td");
+    tdCheck.className = "col-check";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = selectedPackages.has(pkg.name);
+    cb.setAttribute("aria-label", pkg.name);
+    cb.addEventListener("change", () => {
+      if (cb.checked) selectedPackages.add(pkg.name);
+      else selectedPackages.delete(pkg.name);
+      syncUpdateButtons();
+    });
+    tdCheck.appendChild(cb);
 
-const systemUpdateStatusTextEl = document.getElementById("system-update-status-text");
-const systemUpdateErrorEl = document.getElementById("system-update-error");
-const systemUpdateApplyBtn = document.getElementById("system-update-apply-btn");
-const systemUpdateLogDetails = document.getElementById("system-update-log-details");
-const systemUpdateLogEl = document.getElementById("system-update-log");
-const statusbarSystemVal = document.getElementById("statusbar-system-val");
+    const tdName = document.createElement("td");
+    const nameEl = document.createElement("span");
+    nameEl.className = "mono";
+    nameEl.textContent = pkg.name;
+    tdName.appendChild(nameEl);
+    if (pkg.security) {
+      const tag = document.createElement("span");
+      tag.className = "updates-security-tag";
+      tag.textContent = t("ui.updates.securityTag");
+      tdName.appendChild(tag);
+    }
 
-let lastSystemUpdateCheck = null;
-let systemUpdatePollTimer = null;
+    const tdOld = document.createElement("td");
+    tdOld.className = "mono updates-version";
+    tdOld.textContent = pkg.old_version || "\u2013";
+    const tdNew = document.createElement("td");
+    tdNew.className = "mono updates-version";
+    tdNew.textContent = pkg.new_version || "\u2013";
+
+    tr.append(tdCheck, tdName, tdOld, tdNew);
+    systemUpdateTbody.appendChild(tr);
+  }
+}
 
 function renderSystemUpdateInfo(data) {
   lastSystemUpdateCheck = data;
+  systemUpdateErrorEl.textContent = "";
   if (data.error_code) {
     systemUpdateErrorEl.textContent = window.i18n.errorText(data.error_code, data.error_context);
-    systemUpdateApplyBtn.style.display = "none";
+    systemUpdateStatusTextEl.textContent = "\u2013";
+    systemUpdateTableWrap.style.display = "none";
+    systemUpdateAllBtn.style.display = "none";
+    systemUpdateSelectedBtn.style.display = "none";
     statusbarSystemVal.textContent = "\u2013";
     return;
   }
-  systemUpdateErrorEl.textContent = "";
+  const packages = data.packages || [];
+  const names = new Set(packages.map((p) => p.name));
+  for (const name of [...selectedPackages]) if (!names.has(name)) selectedPackages.delete(name);
+  updatesRebootBanner.style.display = data.reboot_required ? "block" : "none";
+  systemUpdateTableWrap.style.display = packages.length ? "block" : "none";
+  renderPackageRows(packages);
 
-  // Same button/segment the version always lived in (his explicit ask:
-  // two compact lines, System/Aplikacja, no separate badges or
-  // columns) - shown whenever a check has actually completed, not only
+  // Statusbar: shown whenever a check has actually completed, not only
   // when there's something to act on, so "up to date" reads as a real
   // status rather than looking like the feature is simply missing.
   if (data.update_available) {
     statusbarSystemVal.textContent = t("ui.statusbar.updateAvailable");
     statusbarSystemVal.classList.add("update-pending");
-    let text = t("ui.accountDialog.systemUpdatesAvailable", { count: data.count });
-    if (data.reboot_required) text += " " + t("ui.accountDialog.rebootRequired");
-    systemUpdateStatusTextEl.textContent = text;
+    systemUpdateStatusTextEl.textContent = t("ui.updates.systemAvailable", { count: data.count });
     systemUpdateStatusTextEl.classList.add("update-pending");
-    systemUpdateApplyBtn.style.display = "inline-block";
-    systemUpdateApplyBtn.textContent = t("ui.accountDialog.applySystemUpdateBtn", { count: data.count });
-    systemUpdateApplyBtn.disabled = false;
   } else {
     statusbarSystemVal.textContent = data.reboot_required
       ? t("ui.statusbar.systemRebootRequired")
       : t("ui.statusbar.systemUpToDate");
     statusbarSystemVal.classList.toggle("update-pending", !!data.reboot_required);
-    systemUpdateStatusTextEl.textContent = data.reboot_required
-      ? t("ui.accountDialog.systemUpToDateRebootRequired")
-      : t("ui.accountDialog.systemUpToDate");
-    systemUpdateStatusTextEl.classList.toggle("update-pending", !!data.reboot_required);
-    systemUpdateApplyBtn.style.display = "none";
+    systemUpdateStatusTextEl.textContent = t("ui.updates.systemUpToDate");
+    systemUpdateStatusTextEl.classList.remove("update-pending");
   }
+
+  // An install started earlier (another tab, or before a page reload)
+  // is still going: pick the console back up instead of showing idle.
+  if (data.running && !updatesBusy) {
+    updatesBusy = true;
+    startConsole("system");
+  }
+  syncUpdateButtons();
 }
 
 async function checkForSystemUpdate() {
   systemUpdateErrorEl.textContent = "";
   try {
     const res = await fetch("/api/system-update/check");
-    const data = await res.json();
-    renderSystemUpdateInfo(data);
+    renderSystemUpdateInfo(await res.json());
   } catch (err) {
     systemUpdateErrorEl.textContent = t("err._unknown");
   }
 }
 
-function pollSystemUpdateProgress() {
-  systemUpdatePollTimer = setInterval(async () => {
-    try {
-      const res = await fetch("/api/system-update/progress");
-      const data = await res.json();
-      if (data.tail) {
-        systemUpdateLogDetails.style.display = "block";
-        systemUpdateLogEl.textContent = data.tail;
-        systemUpdateLogEl.scrollTop = systemUpdateLogEl.scrollHeight;
-      }
-      if (data.done) {
-        clearInterval(systemUpdatePollTimer);
-        systemUpdatePollTimer = null;
-        systemUpdateStatusTextEl.textContent = data.reboot_required
-          ? t("ui.accountDialog.systemUpdateDoneRebootRequired")
-          : t("ui.accountDialog.systemUpdateDone");
-      }
-    } catch (err) {
-      // a transient fetch failure mid-poll just tries again next tick
-    }
-  }, 3000);
-}
-
-async function applySystemUpdate() {
-  if (!(await confirmDialog(t("msg.confirmApplySystemUpdate", { count: (lastSystemUpdateCheck && lastSystemUpdateCheck.count) || 0 }), { danger: true }))) return;
-  systemUpdateApplyBtn.disabled = true;
+async function applySystemUpdate(packages) {
+  const count = packages ? packages.length : (lastSystemUpdateCheck && lastSystemUpdateCheck.count) || 0;
+  if (!(await confirmDialog(t("msg.confirmApplySystemUpdate", { count }), { danger: true }))) return;
+  updatesBusy = true;
+  syncUpdateButtons();
   systemUpdateErrorEl.textContent = "";
-  systemUpdateStatusTextEl.textContent = t("ui.accountDialog.applyingSystemUpdate");
   try {
-    const res = await fetch("/api/system-update/apply", { method: "POST" });
+    const res = await fetch("/api/system-update/apply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(packages ? { packages } : {}),
+    });
     const data = await res.json();
     if (!data.success) {
       systemUpdateErrorEl.textContent = window.i18n.errorText(data.error_code, data.error_context);
-      systemUpdateApplyBtn.disabled = false;
+      updatesBusy = false;
+      syncUpdateButtons();
       return;
     }
-    systemUpdateApplyBtn.style.display = "none";
-    pollSystemUpdateProgress();
+    startConsole("system");
   } catch (err) {
     systemUpdateErrorEl.textContent = t("err._unknown");
-    systemUpdateApplyBtn.disabled = false;
+    updatesBusy = false;
+    syncUpdateButtons();
   }
 }
 
-systemUpdateApplyBtn.addEventListener("click", applySystemUpdate);
+systemUpdateSelectedBtn.addEventListener("click", () => {
+  const packages = ((lastSystemUpdateCheck && lastSystemUpdateCheck.packages) || [])
+    .map((p) => p.name)
+    .filter((name) => selectedPackages.has(name));
+  if (packages.length) applySystemUpdate(packages);
+});
+systemUpdateAllBtn.addEventListener("click", () => applySystemUpdate(null));
+systemUpdateSelectAll.addEventListener("change", () => {
+  const packages = (lastSystemUpdateCheck && lastSystemUpdateCheck.packages) || [];
+  selectedPackages.clear();
+  if (systemUpdateSelectAll.checked) packages.forEach((p) => selectedPackages.add(p.name));
+  renderPackageRows(packages);
+  syncUpdateButtons();
+});
+updatesRecheckBtn.addEventListener("click", () => {
+  systemUpdateStatusTextEl.textContent = t("ui.updates.checking");
+  checkForUpdate();
+  checkForSystemUpdate();
+});
 
 // Kick off polling now that everything above is declared.
 loadUsers();

@@ -56,6 +56,7 @@
     <button type="button" class="tab-btn" data-tab="shares" role="tab" data-i18n="ui.tabs.shares">Udziały</button>
     <button type="button" class="tab-btn" data-tab="certs" role="tab" data-i18n="ui.tabs.certs">Certyfikaty</button>
     <button type="button" class="tab-btn" data-tab="network" role="tab" data-i18n="ui.tabs.network">Sieć</button>
+    <button type="button" class="tab-btn" data-tab="updates" role="tab" data-i18n="ui.tabs.updates">Aktualizacje</button>
     <button type="button" class="tab-btn" data-tab="log" role="tab" data-i18n="ui.tabs.log">Log</button>
   </nav>
 
@@ -154,7 +155,7 @@
       <section>
         <h2 data-i18n="ui.network.heading">Sieć</h2>
         <p class="subtitle" data-i18n="ui.network.subtitle">
-          Zmiana adresu IP/bramy/DNS jest dostępna tylko z NetworkManagerem i wymaga
+          Zmiana adresu IP/bramy/DNS jest dostępna z NetworkManagerem lub ifupdown i wymaga
           potwierdzenia w ciągu 30s - inaczej wraca automatycznie do poprzednich ustawień.
         </p>
         <div id="network-pending-banner" style="display:none;" class="pending-change-banner">
@@ -163,6 +164,59 @@
           <button type="button" id="network-pending-confirm-btn" class="btn-primary" data-i18n="ui.networkEditDialog.confirmBtn">Potwierdź</button>
         </div>
         <div id="network-container"></div>
+      </section>
+    </div>
+
+    <div class="tab-panel" data-tab="updates">
+      <section>
+        <div class="section-head">
+          <h2 data-i18n="ui.updates.heading">Aktualizacje</h2>
+          <button id="updates-recheck-btn" class="link-btn" type="button" data-i18n="ui.updates.recheckBtn">Sprawdź ponownie</button>
+        </div>
+        <p class="subtitle" data-i18n="ui.updates.subtitle">Aktualizacje systemu (apt) i samego nas-monitora.</p>
+        <div id="updates-reboot-banner" class="pending-change-banner" style="display:none;" data-i18n="ui.updates.rebootBanner">System wymaga ponownego uruchomienia.</div>
+
+        <div class="card updates-card" id="updates-app-card">
+          <div class="updates-card-head">
+            <h3 data-i18n="ui.updates.appHeading">Aplikacja nas-monitor</h3>
+            <button type="button" id="update-apply-btn" class="btn-primary" style="display:none;"></button>
+          </div>
+          <div class="update-row"><span class="update-row-status" id="update-status-text">&ndash;</span></div>
+          <p class="form-error" id="update-error"></p>
+        </div>
+
+        <div class="card updates-card" id="updates-system-card">
+          <div class="updates-card-head">
+            <h3 data-i18n="ui.updates.systemHeading">Pakiety systemowe</h3>
+            <div class="updates-card-actions">
+              <button type="button" id="system-update-selected-btn" class="btn-primary" disabled></button>
+              <button type="button" id="system-update-all-btn" style="display:none;"></button>
+            </div>
+          </div>
+          <div class="update-row"><span class="update-row-status" id="system-update-status-text">&ndash;</span></div>
+          <p class="form-error" id="system-update-error"></p>
+          <div class="updates-table-wrap" id="system-update-table-wrap" style="display:none;">
+            <table class="updates-table">
+              <thead>
+                <tr>
+                  <th class="col-check"><input type="checkbox" id="system-update-select-all" aria-label="select all"></th>
+                  <th data-i18n="ui.updates.colPackage">Pakiet</th>
+                  <th data-i18n="ui.updates.colInstalled">Zainstalowana</th>
+                  <th data-i18n="ui.updates.colNew">Nowa</th>
+                </tr>
+              </thead>
+              <tbody id="system-update-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card updates-card" id="updates-console-card">
+          <div class="updates-card-head">
+            <h3 data-i18n="ui.updates.consoleHeading">Konsola</h3>
+            <span class="update-row-status" id="updates-console-status"></span>
+          </div>
+          <pre id="updates-console" class="mono updates-console"></pre>
+        </div>
       </section>
     </div>
 
@@ -630,27 +684,6 @@
       <div class="dialog-actions">
         <a class="btn-primary" id="backup-download-btn" href="/api/backup/download" download data-i18n="ui.accountDialog.backupBtn">Pobierz kopię</a>
       </div>
-    </div>
-
-    <div class="account-section" id="updates-section">
-      <h4 data-i18n="ui.accountDialog.updatesHeading">Aktualizacje</h4>
-      <div class="update-row">
-        <span class="update-row-label" data-i18n="ui.statusbar.system">System</span>
-        <span class="update-row-status" id="system-update-status-text">&ndash;</span>
-        <button type="button" id="system-update-apply-btn" class="btn-primary" style="display:none;"></button>
-      </div>
-      <div class="update-row">
-        <span class="update-row-label" data-i18n="ui.statusbar.app">Aplikacja</span>
-        <span class="update-row-status" id="update-status-text">&ndash;</span>
-        <button type="button" id="update-apply-btn" class="btn-primary" style="display:none;"></button>
-      </div>
-      <p class="form-error" id="update-error"></p>
-      <p class="form-error" id="system-update-error"></p>
-      <details id="system-update-log-details" style="display:none;">
-        <summary data-i18n="ui.accountDialog.systemUpdateLogSummary">Log</summary>
-        <pre id="system-update-log" class="mono"></pre>
-      </details>
-    </div>
     </div>
 
     <div class="dialog-actions">

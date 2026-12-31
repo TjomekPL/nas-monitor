@@ -77,13 +77,18 @@ się do kontenera bez takiego dostępu.
   po 30s, jeśli zmiana nie zostanie potwierdzona - zabezpieczenie przed
   odcięciem się od własnego dashboardu.
 
-**Aktualizacje**
+**Aktualizacje** - osobna zakładka z konsolą na żywo:
 - Aplikacja sama się aktualizuje z GitHuba (`git fetch` + `reset --hard`,
-  potem `install.sh` w tle) - jeden przycisk w panelu konta.
-- Aktualizacje systemowe (apt) - sprawdzanie i instalowanie (`apt-get
-  upgrade`, nigdy `dist-upgrade` - nic nie usuwa) z osobnego przycisku obok,
-  status widoczny też w pasku stanu. Sprawdzanie na stałym interwale (6 godz.)
-  oraz od razu po otwarciu okna konta.
+  potem `install.sh` w tle); przebieg instalacji widać w konsoli, a strona
+  odświeża się po restarcie usługi.
+- Aktualizacje systemowe (apt) - lista pakietów (stara i nowa wersja, znacznik
+  bezpieczeństwa), instalacja zaznaczonych (`apt-get install --only-upgrade`)
+  albo wszystkich (`apt-get upgrade`, nigdy `dist-upgrade` - nic nie usuwa).
+  Pliki konfiguracyjne pakietów zostają bez zmian (`--force-confold`).
+- Jeśli apt nie może zrzucić uprawnień do użytkownika `_apt` (błąd `seteuid
+  42 failed`), panel ponawia próbę z `APT::Sandbox::User=root`.
+- Status widoczny też w pasku stanu (klik otwiera zakładkę). Sprawdzanie co
+  6 godz. oraz po wejściu w zakładkę.
 
 **Kopia zapasowa konfiguracji** - przycisk w panelu konta pobiera jeden plik
 `.tar.gz` z całą konfiguracją, której nie ma na dyskach z danymi: stan panelu

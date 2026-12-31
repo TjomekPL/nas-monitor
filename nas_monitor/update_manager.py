@@ -34,6 +34,7 @@ from nas_monitor import system_tools
 
 APP_DIR = "/opt/nas-monitor"
 BRANCH = "main"
+SELF_UPDATE_LOG = "/var/log/nas-monitor/self-update.log"
 FETCH_TIMEOUT = 20  # seconds - network call, slower than the local git ops below
 
 
@@ -129,7 +130,7 @@ def apply_update() -> dict[str, Any]:
     # back, same as the old direct Popen used to (see git history) -
     # nothing here schedules a second one.
     subprocess.Popen(
-        ["/bin/sh", "-c", f"mkdir -p /var/log/nas-monitor && cd {APP_DIR} && ./install.sh >> /var/log/nas-monitor/self-update.log 2>&1"],
+        ["/bin/sh", "-c", f"mkdir -p /var/log/nas-monitor && cd {APP_DIR} && ./install.sh > {SELF_UPDATE_LOG} 2>&1"],
         start_new_session=True,
     )
     return {"success": True, "version": new_version}

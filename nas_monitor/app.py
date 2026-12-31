@@ -671,17 +671,36 @@ def api_system_update_check():
 
 @app.route("/api/system-update/apply", methods=["POST"])
 def api_system_update_apply():
-    result = system_update.apply_updates()
+    data = _json_body()
+    packages = None
+    if "packages" in data:
+        raw = data["packages"]
+        packages = [p for p in raw if isinstance(p, str)] if isinstance(raw, list) else []
+    result = system_update.apply_updates(packages)
+    action = "apply" if packages is None else "apply_selected"
+    params = {} if packages is None else {"count": len(packages)}
     if not result.get("success"):
-        oplog.log_event("system_update", "apply", "failure", params={}, message=result.get("error_code", ""), error_context=result.get("error_context"))
+        oplog.log_event("system_update", action, "failure", params=params, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify(result), 400
-    oplog.log_event("system_update", "apply", "success", params={})
+    oplog.log_event("system_update", action, "success", params=params)
     return jsonify(result)
+
+
+def _offset_arg() -> int:
+    try:
+        return int(request.args.get("offset", "0"))
+    except ValueError:
+        return 0
 
 
 @app.route("/api/system-update/progress")
 def api_system_update_progress():
-    return jsonify(system_update.get_progress())
+    return jsonify(system_update.get_progress(_offset_arg()))
+
+
+@app.route("/api/update/progress")
+def api_update_progress():
+    return jsonify(system_update.read_log(update_manager.SELF_UPDATE_LOG, _offset_arg()))
 
 
 def _general_groups():
