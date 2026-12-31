@@ -59,8 +59,18 @@ _MKFS_FORCE_ARGS = {
 # system disk where a full disk must not lock root out. On a data volume
 # (Samba writes as ordinary users) it is just lost space - ~2.5 TB on a
 # 50 TB array - so new ext4 filesystems get no reserve. (-m 0)
+#
+# Quotas (per-share limits now, per-user/group later - see quota.py) can
+# only be switched on cheaply when the filesystem is created, so ext4 is
+# made with the quota + project features and all three quota types; the
+# kernel then enables them on every mount, no mount option needed. xfs
+# takes its quota switches as mount options instead (_FSTAB_OPTIONS).
 _MKFS_EXTRA_ARGS = {
-    "ext4": ["-m", "0"],
+    "ext4": ["-m", "0", "-O", "quota,project", "-Q", "usrquota,grpquota,prjquota"],
+}
+
+_FSTAB_OPTIONS = {
+    "xfs": "defaults,nofail,usrquota,prjquota",
 }
 
 
@@ -828,7 +838,8 @@ def _mount_and_persist(partition: str, filesystem: str, mount_name: str) -> dict
         return errors.fail(result, "disks.fstab_failed", path=FSTAB_PATH, detail=str(exc))
 
     if uuid not in fstab_content:
-        entry = f"UUID={uuid}  {mount_point}  {filesystem}  defaults,nofail  0  2\n"
+        options = _FSTAB_OPTIONS.get(filesystem, "defaults,nofail")
+        entry = f"UUID={uuid}  {mount_point}  {filesystem}  {options}  0  2\n"
         try:
             with open(FSTAB_PATH, "a") as fh:
                 fh.write(entry)

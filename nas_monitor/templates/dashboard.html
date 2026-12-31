@@ -337,6 +337,20 @@
         <button type="button" id="share-add-group-btn" class="link-btn" data-i18n="ui.shareDialog.addGroupBtn">+ Dodaj grupę</button>
       </fieldset>
 
+      <fieldset id="share-quota-fieldset">
+        <legend data-i18n="ui.shareDialog.quotaLegend">Limit miejsca</legend>
+        <div class="quota-input-row">
+          <input type="number" id="share-quota-value" min="0" step="any" autocomplete="off"
+                 data-i18n-placeholder="ui.shareDialog.quotaPlaceholder" placeholder="bez limitu">
+          <select id="share-quota-unit">
+            <option value="GiB">GiB</option>
+            <option value="TiB" selected>TiB</option>
+          </select>
+        </div>
+        <p class="field-hint" id="share-quota-hint"></p>
+        <pre id="share-quota-enable-cmd" class="mono" style="display:none;"></pre>
+      </fieldset>
+
       <p class="form-error" id="share-error"></p>
 
       <div class="dialog-actions">
@@ -802,6 +816,10 @@
       <td>
         <div class="display-name"></div>
         <div class="mono username sub path"></div>
+        <div class="share-quota" style="display:none;">
+          <div class="share-quota-text sub"></div>
+          <div class="usage-bar-track"><div class="usage-bar-fill"></div></div>
+        </div>
       </td>
       <td class="comment"></td>
       <td class="share-users"></td>

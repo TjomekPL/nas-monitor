@@ -322,6 +322,7 @@ window.NAS_I18N.en = {
       permSummaryRw: "RW",
       permSummaryRo: "R",
       permSummaryNa: "NA",
+      quotaLine: "Limit: {used} of {limit}",
     },
     deleteShareDialog: {
       title: "Delete share",
@@ -417,6 +418,17 @@ window.NAS_I18N.en = {
       cancelBtn: "Cancel",
       createBtn: "Create",
       saveBtn: "Save changes",
+      quotaLegend: "Disk limit",
+      quotaPlaceholder: "no limit",
+      quotaHintCreate: "Optional. The limit is applied right after the share is created and only works on filesystems with quotas enabled (ext4, xfs).",
+      quotaHintReady: "Maximum total size of all files in this share, no matter who writes them. Empty = no limit.",
+      quotaNeedsEnable: "Quotas are switched off on this filesystem ({mount_point}). Enable them once with these commands (needs a brief unmount), then reload the page:",
+      quotaXfsFstabNote: "add usrquota,prjquota to the options of this entry in /etc/fstab, then:",
+      quotaUnsupportedBtrfs: "btrfs isn't supported: its limits apply to subvolumes, while a share is a plain directory.",
+      quotaUnsupportedFilesystem: "The {fstype} filesystem doesn't support disk limits (supported: ext4, xfs).",
+      quotaUnsupportedTools: "The quota tools are missing - run sudo ./install.sh again.",
+      quotaUnsupportedUnknown: "Couldn't determine which disk this share lives on.",
+      quotaInvalid: "The limit must be a number greater than zero (or leave it empty for no limit).",
     },
     removeDeploymentDialog: {
       title: "Remove key from device",
@@ -615,6 +627,13 @@ window.NAS_I18N.en = {
       incomplete_checkout: "The update didn't finish checking out files - run sudo ./install.sh manually to finish and repair the install",
       start_failed: "Could not start the update installer: {detail}",
     },
+    quota: {
+      invalid_limit: "Invalid limit value",
+      limit_too_small: "The limit is too small (minimum 1 MiB)",
+      path_missing: "The share directory doesn't exist: {path}",
+      unsupported: "This filesystem ({fstype}) doesn't support disk limits",
+      not_enabled: "Quotas aren't enabled on {mount_point} - enable them using the instructions in the share dialog",
+    },
     system_update: {
       apt_missing: "apt-get isn't available on this system",
       refresh_failed: "Couldn't refresh the package list (apt-get update): {detail}",
@@ -769,6 +788,8 @@ window.NAS_I18N.en = {
       create: { success: "Created share {name}", failure: "Failed to create share {name}" },
       update: { success: "Updated share {name}", failure: "Failed to update share {name}" },
       delete: { success: "Deleted share {name}", failure: "Failed to delete share {name}" },
+      quota_set: { success: "Set a limit on share {name}: {limit}", failure: "Failed to set a limit on share {name}" },
+      quota_clear: { success: "Removed the limit on share {name}", failure: "Failed to remove the limit on share {name}" },
     },
     certs: {
       generate: { success: "Generated an SSH key for {username}", failure: "Failed to generate an SSH key for {username}" },

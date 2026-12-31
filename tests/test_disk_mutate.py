@@ -1083,6 +1083,11 @@ class TestFormatDisk(unittest.TestCase):
 
         ext4 = mkfs_args("ext4")
         self.assertEqual(ext4[ext4.index("-m") + 1], "0")
+        # quota + project features and all three types, so per-share limits
+        # work immediately and per-user/group limits later need no reformat
+        self.assertEqual(ext4[ext4.index("-O") + 1], "quota,project")
+        self.assertEqual(ext4[ext4.index("-Q") + 1], "usrquota,grpquota,prjquota")
+        self.assertNotIn("-O", mkfs_args("xfs"))
         # -m is ext-only: xfs/btrfs must not get it
         self.assertNotIn("-m", mkfs_args("xfs"))
         self.assertNotIn("-m", mkfs_args("btrfs"))
@@ -1172,3 +1177,29 @@ class TestFormatDisk(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FstabOptionsTests(unittest.TestCase):
+    """xfs takes its quota switches as mount options; ext4 carries them in
+    the filesystem itself, so its fstab line stays plain."""
+
+    def _line_for(self, fs):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            fstab = os.path.join(d, "fstab")
+            open(fstab, "w").close()
+            with mock.patch.object(disk_mutate, "FSTAB_PATH", fstab), \
+                 mock.patch.object(disk_mutate, "MOUNT_BASE", d), \
+                 mock.patch.object(disk_mutate, "_get_uuid", return_value="AAAA-1111"), \
+                 mock.patch.object(disk_mutate.system_tools, "find_binary", return_value="/bin/mount"), \
+                 mock.patch.object(disk_mutate.system_tools, "run", return_value=(0, "", "")):
+                self.assertTrue(disk_mutate._mount_and_persist("/dev/md0", fs, "md0")["success"])
+            return open(fstab).read()
+
+    def test_xfs_gets_quota_mount_options(self):
+        self.assertIn("usrquota,prjquota", self._line_for("xfs"))
+
+    def test_ext4_line_stays_plain(self):
+        line = self._line_for("ext4")
+        self.assertIn("defaults,nofail", line)
+        self.assertNotIn("quota", line)

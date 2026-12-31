@@ -13,7 +13,7 @@ REPO_URL="https://github.com/TjomekPL/nas-monitor.git"
 
 echo "==> Instalowanie pakietów systemowych (smartmontools, mdadm, samba, sshpass, python3-venv, git, parted, xfsprogs, btrfs-progs, exfatprogs)..."
 apt-get update -qq
-apt-get install -y smartmontools mdadm samba sshpass openssh-client python3-venv acl git parted xfsprogs btrfs-progs exfatprogs
+apt-get install -y smartmontools mdadm samba sshpass openssh-client python3-venv acl git parted xfsprogs btrfs-progs exfatprogs quota
 
 echo "==> Instalowanie avahi-daemon (widoczność w sieci pod nazwą hosta - <hostname>.local)..."
 # Real report: the box could only be reached by IP - typing it by hand -

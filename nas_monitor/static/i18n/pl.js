@@ -322,6 +322,7 @@ window.NAS_I18N.pl = {
       permSummaryRw: "RW",
       permSummaryRo: "R",
       permSummaryNa: "NA",
+      quotaLine: "Limit: {used} z {limit}",
     },
     deleteShareDialog: {
       title: "Usuń udział",
@@ -417,6 +418,17 @@ window.NAS_I18N.pl = {
       cancelBtn: "Anuluj",
       createBtn: "Utwórz",
       saveBtn: "Zapisz zmiany",
+      quotaLegend: "Limit miejsca",
+      quotaPlaceholder: "bez limitu",
+      quotaHintCreate: "Opcjonalnie. Limit ustawiany jest zaraz po utworzeniu udziału i działa tylko na systemach plików z włączonymi quota (ext4, xfs).",
+      quotaHintReady: "Maksymalny rozmiar wszystkich plików w tym udziale, niezależnie od tego, kto je zapisuje. Puste pole = bez limitu.",
+      quotaNeedsEnable: "Ten system plików ({mount_point}) ma wyłączone quota. Jednorazowo włącz je tymi poleceniami (wymaga chwilowego odmontowania), potem odśwież stronę:",
+      quotaXfsFstabNote: "dopisz usrquota,prjquota do opcji wpisu w /etc/fstab, potem:",
+      quotaUnsupportedBtrfs: "btrfs nie jest obsługiwany: limity działają tam na subwolumeny, a udział jest zwykłym katalogiem.",
+      quotaUnsupportedFilesystem: "System plików {fstype} nie obsługuje limitów miejsca (obsługiwane: ext4, xfs).",
+      quotaUnsupportedTools: "Brak narzędzi quota w systemie - uruchom ponownie sudo ./install.sh.",
+      quotaUnsupportedUnknown: "Nie udało się ustalić, na jakim dysku leży ten udział.",
+      quotaInvalid: "Limit musi być liczbą większą od zera (albo puste pole = bez limitu).",
     },
     removeDeploymentDialog: {
       title: "Usuń klucz z urządzenia",
@@ -615,6 +627,13 @@ window.NAS_I18N.pl = {
       incomplete_checkout: "Aktualizacja nie dokończyła się (niekompletne pobranie plików) - uruchom ręcznie sudo ./install.sh, żeby dokończyć i naprawić instalację",
       start_failed: "Nie udało się uruchomić instalatora aktualizacji: {detail}",
     },
+    quota: {
+      invalid_limit: "Nieprawidłowa wartość limitu",
+      limit_too_small: "Limit jest zbyt mały (minimum 1 MiB)",
+      path_missing: "Katalog udziału nie istnieje: {path}",
+      unsupported: "Ten system plików ({fstype}) nie obsługuje limitów miejsca",
+      not_enabled: "Quota nie są włączone na {mount_point} - włącz je według instrukcji w oknie udziału",
+    },
     system_update: {
       apt_missing: "Brak narzędzia apt-get w systemie",
       refresh_failed: "Nie udało się odświeżyć listy pakietów (apt-get update): {detail}",
@@ -769,6 +788,8 @@ window.NAS_I18N.pl = {
       create: { success: "Utworzono udział {name}", failure: "Nie udało się utworzyć udziału {name}" },
       update: { success: "Zaktualizowano udział {name}", failure: "Nie udało się zaktualizować udziału {name}" },
       delete: { success: "Usunięto udział {name}", failure: "Nie udało się usunąć udziału {name}" },
+      quota_set: { success: "Ustawiono limit udziału {name}: {limit}", failure: "Nie udało się ustawić limitu udziału {name}" },
+      quota_clear: { success: "Zdjęto limit udziału {name}", failure: "Nie udało się zdjąć limitu udziału {name}" },
     },
     certs: {
       generate: { success: "Wygenerowano klucz SSH dla {username}", failure: "Nie udało się wygenerować klucza SSH dla {username}" },

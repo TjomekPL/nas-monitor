@@ -81,6 +81,17 @@ się do kontenera bez takiego dostępu.
 (`mkfs.ext4 -m 0`), bo na woluminie z danymi to tylko stracone miejsce; dotyczy
 pojedynczych dysków i macierzy.
 
+**Limity miejsca (quota)** - limit rozmiaru per udział (project quota), ustawiany
+w oknie udziału; pasek zajęte/limit przy udziale. Działa zależnie od systemu
+plików: ext4 i xfs tak, btrfs i exfat nie (panel pokazuje powód). Nowe
+systemy ext4 powstają od razu z funkcjami `quota,project` i trzema typami
+(użytkownik, grupa, projekt), więc limity per użytkownik/grupa dojdą bez
+formatowania; xfs dostaje `usrquota,prjquota` w fstab. Na już istniejącym
+ext4 trzeba raz włączyć quota (okno udziału pokazuje gotowe polecenia:
+`tune2fs -O quota,project -Q usrquota,grpquota,prjquota` na odmontowanym
+systemie plików). Limit nie zmienia właściciela plików ani uprawnień; przeniesienie
+plików między katalogami z różnymi limitami odbywa się jako kopiowanie.
+
 **Aktualizacje** - osobna zakładka z konsolą na żywo:
 - Aplikacja sama się aktualizuje z GitHuba (`git fetch` + `reset --hard`,
   potem `install.sh` jako osobna jednostka systemd, żeby restart usługi go nie
@@ -264,6 +275,7 @@ nas_monitor/
   setup_admin.py              - skrypt CLI wywoływany przez install.sh, ustawia konto admina
   update_manager.py             - self-update aplikacji przez git
   system_update.py               - aktualizacje systemowe przez apt
+  quota.py                       - limity miejsca per udział (project quota)
   app.py              - Flask app, wszystkie trasy
   templates/
     dashboard.html

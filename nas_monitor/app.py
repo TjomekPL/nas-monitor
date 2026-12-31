@@ -18,7 +18,7 @@ from flask import Flask, Response, jsonify, redirect, render_template, request, 
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, disk_labels, layout, raid_mutate, system_update, state_store, config_backup
+from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, disk_labels, layout, raid_mutate, system_update, state_store, config_backup, quota, errors
 
 # Every account that gets SMB access lands here by default - removable
 # afterward like any other group (just uncheck it in the edit form).
@@ -962,9 +962,47 @@ def api_users_delete(username):
     return jsonify(response)
 
 
+def quota_label(n) -> str:
+    """Human size for the operations log ("2.0 TiB")."""
+    try:
+        value = float(n)
+    except (TypeError, ValueError):
+        return "?"
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB", "PiB"):
+        if value < 1024 or unit == "PiB":
+            return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+        value /= 1024
+    return "?"
+
+
 @app.route("/api/shares")
 def api_shares():
-    return jsonify(smb_shares.list_shares())
+    data = smb_shares.list_shares()
+    # Disk limit (quota) per share. One cache for the whole request: shares
+    # on the same filesystem share a single quotaon/repquota lookup.
+    cache: dict = {}
+    for share in data.get("shares", []):
+        path = share.get("path") or ""
+        share["quota"] = quota.get_share_quota(path, cache) if path else {"state": "unsupported", "reason": "mount_unknown"}
+    return jsonify(data)
+
+
+@app.route("/api/shares/<name>/quota", methods=["POST"])
+def api_shares_quota(name):
+    """Set, change or remove (limit_bytes null/0) a share's disk limit."""
+    data = _json_body()
+    share = next((sh for sh in smb_shares.list_shares().get("shares", []) if sh["name"] == name), None)
+    if share is None:
+        result = errors.fail({"success": False}, "shares.not_found", name=name)
+        return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 404
+    limit = data.get("limit_bytes")
+    result = quota.set_share_quota(share.get("path", ""), limit)
+    action = "quota_set" if limit else "quota_clear"
+    if not result["success"]:
+        oplog.log_event("shares", action, "failure", params={"name": name}, message=result.get("error_code", ""), error_context=result.get("error_context"))
+        return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
+    oplog.log_event("shares", action, "success", params={"name": name, "limit": quota_label(limit)} if limit else {"name": name})
+    return jsonify({"success": True, "limit_bytes": result.get("limit_bytes")})
 
 
 @app.route("/api/shares/locations")

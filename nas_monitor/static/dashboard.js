@@ -3057,6 +3057,20 @@ function groupNameForShare(sharePath) {
   return { name: t("ui.shares.groupSystemDisk"), warning: false };
 }
 
+function renderShareQuota(el, q) {
+  if (!q || !q.limit_bytes) return;
+  const used = q.used_bytes || 0;
+  const pct = Math.min(100, Math.round((used / q.limit_bytes) * 100));
+  el.style.display = "block";
+  el.querySelector(".share-quota-text").textContent = t("ui.shares.quotaLine", {
+    used: formatBytesIec(used),
+    limit: formatBytesIec(q.limit_bytes),
+  });
+  const fill = el.querySelector(".usage-bar-fill");
+  fill.style.width = pct + "%";
+  fill.classList.add(pct >= 90 ? "warning" : "ok");
+}
+
 function buildShareTable(shares) {
   const table = document.createElement("table");
   table.className = "share-group-table";
@@ -3090,6 +3104,7 @@ function buildShareTable(shares) {
     commentEl.textContent = sh.comment || "\u2013";
     if (sh.comment) commentEl.title = sh.comment;
     renderPermissionsSummary(row.querySelector(".share-users"), sh.permissions, sh.group_grants);
+    renderShareQuota(row.querySelector(".share-quota"), sh.quota);
 
     const editBtn = row.querySelector(".edit-btn");
     const deleteBtn = row.querySelector(".delete-btn");
@@ -3643,6 +3658,71 @@ async function loadShareLocations() {
   await loadRecoverableDirectories();
 }
 
+const shareQuotaValue = document.getElementById("share-quota-value");
+const shareQuotaUnit = document.getElementById("share-quota-unit");
+const shareQuotaHint = document.getElementById("share-quota-hint");
+const shareQuotaCmd = document.getElementById("share-quota-enable-cmd");
+let shareQuotaEditable = false;
+let shareQuotaOriginalBytes = null;
+const QUOTA_UNITS = { GiB: 1024 ** 3, TiB: 1024 ** 4 };
+
+function quotaEnableCommands(q) {
+  const mp = q.mount_point || "/srv/...";
+  const dev = q.device || "/dev/...";
+  const lines = ["sudo systemctl stop smbd", `sudo umount ${mp}`];
+  if (q.fstype === "xfs") {
+    lines.unshift("# " + t("ui.shareDialog.quotaXfsFstabNote"));
+  } else {
+    lines.push(`sudo tune2fs -O quota,project -Q usrquota,grpquota,prjquota ${dev}`);
+  }
+  lines.push(`sudo mount ${mp}`, "sudo systemctl start smbd");
+  return lines.join("\n");
+}
+
+function setupShareQuotaField(mode, share) {
+  const q = mode === "edit" && share ? share.quota : null;
+  shareQuotaCmd.style.display = "none";
+  shareQuotaOriginalBytes = null;
+  shareQuotaValue.value = "";
+  shareQuotaUnit.value = "TiB";
+  let editable = true;
+  let hint = t("ui.shareDialog.quotaHintCreate");
+
+  if (q && q.state === "ready") {
+    hint = t("ui.shareDialog.quotaHintReady");
+    if (q.limit_bytes) {
+      shareQuotaOriginalBytes = q.limit_bytes;
+      const unit = q.limit_bytes % QUOTA_UNITS.TiB === 0 ? "TiB" : "GiB";
+      shareQuotaUnit.value = unit;
+      shareQuotaValue.value = String(Math.round((q.limit_bytes / QUOTA_UNITS[unit]) * 100) / 100);
+    }
+  } else if (q && q.state === "needs_enable") {
+    editable = false;
+    hint = t("ui.shareDialog.quotaNeedsEnable", { mount_point: q.mount_point || "" });
+    shareQuotaCmd.textContent = quotaEnableCommands(q);
+    shareQuotaCmd.style.display = "block";
+  } else if (q && q.state === "unsupported") {
+    editable = false;
+    if (q.reason === "btrfs_subvolume") hint = t("ui.shareDialog.quotaUnsupportedBtrfs");
+    else if (q.reason === "tools_missing") hint = t("ui.shareDialog.quotaUnsupportedTools");
+    else if (q.reason === "mount_unknown") hint = t("ui.shareDialog.quotaUnsupportedUnknown");
+    else hint = t("ui.shareDialog.quotaUnsupportedFilesystem", { fstype: q.fstype || "?" });
+  }
+  shareQuotaEditable = editable;
+  shareQuotaValue.disabled = !editable;
+  shareQuotaUnit.disabled = !editable;
+  shareQuotaHint.textContent = hint;
+}
+
+// null = no limit; NaN = something typed that isn't a positive number
+function readShareQuotaBytes() {
+  const raw = shareQuotaValue.value.trim();
+  if (raw === "") return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return NaN;
+  return Math.round(n * QUOTA_UNITS[shareQuotaUnit.value]);
+}
+
 function openShareDialog(mode, share) {
   shareForm.reset();
   shareError.textContent = "";
@@ -3673,6 +3753,7 @@ function openShareDialog(mode, share) {
     loadShareLocations();
   }
 
+  setupShareQuotaField(mode, share);
   shareDialog.showModal();
 }
 
@@ -3687,9 +3768,15 @@ shareForm.addEventListener("submit", async (ev) => {
   const permissions = collectSharePermissions();
   const groupGrants = collectShareGroupGrants();
 
-  let url, body, confirmMsg;
+  let url, body, confirmMsg, quotaTargetName;
   const summary = summarizeGrantedAccess(permissions, groupGrants);
+  const wantedQuota = shareQuotaEditable ? readShareQuotaBytes() : shareQuotaOriginalBytes;
+  if (Number.isNaN(wantedQuota)) {
+    shareError.textContent = t("ui.shareDialog.quotaInvalid");
+    return;
+  }
   if (editingShareName) {
+    quotaTargetName = editingShareName;
     const displayName = shareNameInput.value.trim();
     confirmMsg = t("msg.confirmSaveShare", { name: displayName || editingShareName, summary });
     url = `/api/shares/${encodeURIComponent(editingShareName)}/update`;
@@ -3707,6 +3794,7 @@ shareForm.addEventListener("submit", async (ev) => {
       shareError.textContent = t("err.shares.invalid_name", { name });
       return;
     }
+    quotaTargetName = name;
     confirmMsg = t("msg.confirmCreateShare", { name: displayName || name, summary });
     url = "/api/shares/create";
     body = { name, display_name: displayName, comment, permissions, group_grants: groupGrants, base_path: shareLocationSelect.value || "" };
@@ -3727,6 +3815,22 @@ shareForm.addEventListener("submit", async (ev) => {
     }
     if (data.share && data.share.warnings && data.share.warnings.length) {
       showToast(warningsText(data.share.warnings), true);
+    }
+    // The limit is its own operation (and needs the directory to exist,
+    // so on create it can only come after). A failure here must not read
+    // as "the share wasn't saved" - it was - so it's a warning toast.
+    if (shareQuotaEditable && wantedQuota !== shareQuotaOriginalBytes) {
+      try {
+        const qres = await fetch(`/api/shares/${encodeURIComponent(quotaTargetName)}/quota`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ limit_bytes: wantedQuota }),
+        });
+        const qdata = await qres.json();
+        if (!qres.ok || !qdata.success) showToast(apiErrorMessage(qdata, qres), true);
+      } catch (err) {
+        showToast(t("msg.connectionErrorDetail", { detail: err.message }), true);
+      }
     }
     shareDialog.close();
     await loadShares();
