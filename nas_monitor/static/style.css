@@ -1498,3 +1498,80 @@ label.inline.wiz-option { flex-direction: row; align-items: flex-start; gap: 8px
 .sync-bar-fill { height: 100%; background: var(--accent); transition: width 0.8s linear; }
 .sync-bar.recovery .sync-bar-fill { background: var(--crit); }
 .sync-detail { display: block; margin-top: 4px; font-size: 11.5px; font-weight: 400; color: var(--text-muted); }
+
+/* Groups tab: members as chips */
+.member-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.member-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px; border-radius: 999px; font-size: 12.5px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text); }
+.member-chip-x { border: 0; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 0 5px; border-radius: 999px; }
+.member-chip-x:hover { color: var(--crit); }
+.member-chip-add { padding: 2px 10px; cursor: pointer; border-style: dashed; color: var(--accent); font: inherit; font-size: 12.5px; }
+.member-chip-add:hover { border-color: var(--accent); }
+.member-none { color: var(--text-muted); font-size: 12.5px; }
+.member-picker { font: inherit; font-size: 12.5px; padding: 2px 6px; border-radius: 8px; }
+
+/* ---------------------------------------------------------------------
+   Summary tab: three side-by-side sections, live charts
+   ------------------------------------------------------------------- */
+.summary-sections {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  align-items: start;
+}
+.summary-col { display: flex; flex-direction: column; gap: 14px; min-height: 40px; }
+.summary-col .card { min-width: 0; }
+@media (max-width: 900px) {
+  .summary-sections { grid-template-columns: minmax(0, 1fr); }
+}
+.section-menu-btn {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 20px;
+  line-height: 1;
+  padding: 0 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.section-menu-btn:hover { color: var(--text); background: var(--surface-2); }
+.summary-sections .section-head { display: flex; align-items: center; margin-bottom: 10px; }
+
+.summary-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 200px;
+  max-width: 320px;
+  max-height: 60vh;
+  overflow: auto;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.summary-menu[hidden] { display: none; }
+.summary-menu label.inline { display: flex; align-items: center; gap: 6px; padding: 4px 0; cursor: pointer; }
+.summary-menu-title { font-size: 12px; color: var(--text-muted); margin-bottom: 6px; }
+
+.live-card .card-head { justify-content: space-between; }
+.live-card .live-val { font-variant-numeric: tabular-nums; font-weight: 600; }
+.live-card .live-val .up { color: var(--ok); }
+.live-card .live-val .down { color: var(--warn); }
+.live-card .live-val .sep { color: var(--text-muted); }
+.live-sub { font-weight: 400; font-size: 12px; color: var(--text-muted); }
+.chart-wrap { height: 64px; }
+svg.chart { width: 100%; height: 64px; display: block; }
+.chart-grid { stroke: var(--border); stroke-width: 1; vector-effect: non-scaling-stroke; stroke-dasharray: 3 3; }
+.chart-line { fill: none; stroke-width: 1.6; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.chart-area { stroke: none; opacity: 0.15; }
+.chart-line.s-cpu, .chart-line.s-mem { stroke: var(--accent); }
+.chart-area.s-cpu, .chart-area.s-mem { fill: var(--accent); }
+.chart-line.s-up { stroke: var(--ok); }
+.chart-line.s-down { stroke: var(--warn); }
+.chart-area.s-down { fill: var(--warn); }
+.chart-area.s-up { fill: var(--ok); }
+.chart-axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+
+/* <a> used as a button (backup download) */
+a.btn-primary { display: inline-block; text-decoration: none; }

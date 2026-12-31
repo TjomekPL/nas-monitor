@@ -223,11 +223,15 @@ if [[ -n "$ADMIN_USERNAME" ]]; then
   echo "    Konto administratora: ${ADMIN_USERNAME}"
 fi
 
-if ! systemctl is-active --quiet NetworkManager; then
+if ! systemctl is-active --quiet NetworkManager && [[ ! -s /etc/network/interfaces ]]; then
   echo ""
-  echo "Uwaga: NetworkManager nie jest aktywny na tym hoście."
-  echo "Reszta nas-monitor dziala normalnie (dyski, uzytkownicy, udzialy,"
-  echo "klucze SSH, podglad sieci) - ale EDYCJA ustawien sieciowych"
-  echo "(IP/brama/DNS) w zakladce Siec wymaga NetworkManagera i bedzie"
-  echo "niedostepna, dopoki go nie wlaczysz."
+  echo "Uwaga: na tym hoście nie wykryto ani NetworkManagera, ani ifupdown"
+  echo "(/etc/network/interfaces)."
+  echo "Reszta nas-monitor działa normalnie (dyski, użytkownicy, udziały,"
+  echo "klucze SSH, podgląd sieci) - ale EDYCJA ustawień sieciowych"
+  echo "(IP/brama/DNS) w zakładce Sieć jest dostępna tylko z jednym z nich."
 fi
+
+echo ""
+echo "Odinstalowanie: sudo ${APP_DIR}/uninstall.sh"
+echo "Kopia zapasowa konfiguracji: panel -> konto administratora -> Pobierz kopię."

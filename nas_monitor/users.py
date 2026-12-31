@@ -199,7 +199,7 @@ def create_user(
     """Create a system account. Read-only detection functions above never
     mutate anything; this is the one function in this module that does.
 
-    Linux usernames must be lowercase, but SMB usage (Tomek, Wacek, ...)
+    Linux usernames must be lowercase, but SMB usage (Anna, Jan, ...)
     doesn't follow that convention. raw_username is lowercased to become
     the actual system/SMB account name; the original capitalization is
     kept as the account's GECOS "full name" (display_name in the result

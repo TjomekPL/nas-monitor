@@ -661,7 +661,7 @@ class TestUnmountDisk(unittest.TestCase):
         # and not under MOUNT_BASE (so the old, stricter check refused
         # it too) - a dead end. The boot-disk/RAID-member checks are
         # the actual safety net, not the mount path.
-        lsblk_json = '{"blockdevices": [{"name": "sdc", "mountpoint": null, "children": [{"name": "sdc1", "mountpoint": "/media/tomek/Test"}]}]}'
+        lsblk_json = '{"blockdevices": [{"name": "sdc", "mountpoint": null, "children": [{"name": "sdc1", "mountpoint": "/media/anna/Test"}]}]}'
         with mock.patch.object(disk_mutate.system_tools, "find_binary", side_effect=_fake_find_binary), \
              mock.patch.object(disk_mutate.system_tools, "run", side_effect=_fake_run_factory({"lsblk": (0, lsblk_json, ""), "umount": (0, "", "")})) as mock_run, \
              mock.patch.object(disk_mutate.monitor, "list_disks", return_value=DISKS), \
@@ -670,7 +670,7 @@ class TestUnmountDisk(unittest.TestCase):
 
         self.assertTrue(result["success"])
         umount_call = next(c for c in mock_run.call_args_list if os.path.basename(c.args[0][0]) == "umount")
-        self.assertIn("/media/tomek/Test", umount_call.args[0])
+        self.assertIn("/media/anna/Test", umount_call.args[0])
 
     def test_refuses_a_disk_that_is_not_mounted_at_all(self):
         lsblk_json = '{"blockdevices": [{"name": "sdc", "mountpoint": null, "children": []}]}'

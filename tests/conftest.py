@@ -1,8 +1,17 @@
 """Shared fixtures. Nothing in the suite may ever touch the real
-/etc/mdadm/mdadm.conf or run update-initramfs, so the app-level seam
-that does is stubbed for every test by default."""
+/etc/mdadm/mdadm.conf, run update-initramfs, or write into the real
+/etc/nas-monitor state directory (the app creates its session key there
+on import), so all of those are redirected/stubbed for every test."""
+
+import tempfile
 
 import pytest
+
+# Must happen before any test module imports nas_monitor.app (which reads
+# or creates the secret key in STATE_DIR at import time).
+from nas_monitor import state_store
+
+state_store.STATE_DIR = tempfile.mkdtemp(prefix="nas-monitor-tests-")
 
 
 @pytest.fixture(autouse=True)

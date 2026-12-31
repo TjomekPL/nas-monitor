@@ -439,7 +439,6 @@ tabButtons.forEach((btn) => {
 activateTab(localStorage.getItem("nas-monitor-tab") || tabButtons[0].dataset.tab);
 
 const raidContainer = document.getElementById("raid-container");
-const disksContainer = document.getElementById("disks-container");
 const diskCardsTabContainer = document.getElementById("disk-cards-container");
 const lastUpdatedEl = document.getElementById("last-updated");
 const connDot = document.getElementById("conn-dot");
@@ -645,7 +644,41 @@ function renderRaid(arrays) {
   wireCardDragging(raidContainer, "raid-cards");
 }
 
-function renderDisks(disks, container = disksContainer, dragKey = "disks") {
+function buildDiskCard(disk) {
+  const node = diskTemplate.content.cloneNode(true);
+  window.i18n.applyTranslations(node);
+  const article = node.querySelector(".card");
+  article.dataset.cardId = disk.name;
+  // Never draggable - it always belongs first, dragging it anywhere
+  // else would just get silently undone by the sort above on the
+  // next render.
+  article.draggable = !disk.is_boot_disk;
+  if (disk.is_boot_disk) article.classList.add("boot-disk");
+  node.querySelector(".badge").classList.add(disk.health || "unknown");
+  node.querySelector(".name").textContent = disk.path;
+  node.querySelector(".model").textContent = disk.model || "";
+  node.querySelector(".size").textContent = disk.size;
+  node.querySelector(".serial").textContent = disk.serial;
+  renderUsageBar(node.querySelector(".usage-bar"), disk.usage);
+
+  const smart = disk.smart || {};
+  node.querySelector(".temp").textContent = fmtTemp(smart.temperature_c);
+  node.querySelector(".hours").textContent = fmtHours(smart.power_on_hours);
+
+  if (smart.error) {
+    const err = node.querySelector(".error");
+    err.textContent = smart.error;
+    err.classList.add("visible");
+  }
+
+  // No actions here on purpose - the Podsumowanie tab is pure
+  // monitoring (his design: cards for overview, the Dyski i macierze
+  // table for management). Unmount lives only in that table's rows
+  // now, not duplicated here too.
+  return node;
+}
+
+function renderDisks(disks, container, dragKey = "disks") {
   container.innerHTML = "";
   if (!disks.length) {
     emptyState(container, t("msg.empty.disks"));
@@ -658,38 +691,7 @@ function renderDisks(disks, container = disksContainer, dragKey = "disks") {
   // position.
   ordered.sort((a, b) => (b.is_boot_disk ? 1 : 0) - (a.is_boot_disk ? 1 : 0));
   for (const disk of ordered) {
-    const node = diskTemplate.content.cloneNode(true);
-    window.i18n.applyTranslations(node);
-    const article = node.querySelector(".card");
-    article.dataset.cardId = disk.name;
-    // Never draggable - it always belongs first, dragging it anywhere
-    // else would just get silently undone by the sort above on the
-    // next render.
-    article.draggable = !disk.is_boot_disk;
-    if (disk.is_boot_disk) article.classList.add("boot-disk");
-    node.querySelector(".badge").classList.add(disk.health || "unknown");
-    node.querySelector(".name").textContent = disk.path;
-    node.querySelector(".model").textContent = disk.model || "";
-    node.querySelector(".size").textContent = disk.size;
-    node.querySelector(".serial").textContent = disk.serial;
-    renderUsageBar(node.querySelector(".usage-bar"), disk.usage);
-
-    const smart = disk.smart || {};
-    node.querySelector(".temp").textContent = fmtTemp(smart.temperature_c);
-    node.querySelector(".hours").textContent = fmtHours(smart.power_on_hours);
-
-    if (smart.error) {
-      const err = node.querySelector(".error");
-      err.textContent = smart.error;
-      err.classList.add("visible");
-    }
-
-    // No actions here on purpose - the Podsumowanie tab is pure
-    // monitoring (his design: cards for overview, the Dyski i macierze
-    // table for management). Unmount lives only in that table's rows
-    // now, not duplicated here too.
-
-    container.appendChild(node);
+    container.appendChild(buildDiskCard(disk));
   }
   wireCardDragging(container, dragKey);
 }
@@ -805,13 +807,17 @@ function wireCardDragging(container, section) {
 // specifically about cards.
 let draggedSection = null;
 
-function wireSectionDragging(container, layoutKey) {
+function wireSectionDragging(container, layoutKey, { horizontal = false } = {}) {
   if (container.dataset.dragWired) return;
   container.dataset.dragWired = "true";
 
   container.addEventListener("dragstart", (ev) => {
     const section = ev.target.closest("section[data-section-id]");
     if (!section || section.parentElement !== container) return;
+    // Only when the section itself is what's being dragged - a card
+    // inside it has its own drag handling and must not also reorder
+    // the sections around it.
+    if (ev.target !== section) return;
     draggedSection = section;
     section.classList.add("dragging");
     ev.dataTransfer.effectAllowed = "move";
@@ -828,7 +834,9 @@ function wireSectionDragging(container, layoutKey) {
     const target = ev.target.closest("section[data-section-id]");
     if (!target || target === draggedSection || target.parentElement !== container) return;
     const rect = target.getBoundingClientRect();
-    const before = (ev.clientY - rect.top) < rect.height / 2;
+    const before = horizontal
+      ? (ev.clientX - rect.left) < rect.width / 2
+      : (ev.clientY - rect.top) < rect.height / 2;
     container.insertBefore(draggedSection, before ? target : target.nextSibling);
   });
 
@@ -972,7 +980,7 @@ async function refresh() {
     lastRaidData = data.raid || [];
     lastDisksData = data.disks || [];
     renderRaid(lastRaidData);
-    renderDisks(lastDisksData);
+    renderSummaryStorage();
     if (diskCardsTabContainer) renderDisks(lastDisksData, diskCardsTabContainer, "disks-tab-cards");
     renderHealthAlert(lastRaidData, lastDisksData);
     trackSyncing(lastRaidData);
@@ -2665,6 +2673,97 @@ const groupMembersChecklist = document.getElementById("group-members-checklist")
 const groupMembersSubmitBtn = document.getElementById("group-members-submit");
 let editingGroupName = null;
 
+// Members are shown as chips: x removes one directly, "+ Add" swaps in
+// a picker of the users NOT yet in the group. Both go through the same
+// members endpoint the Edit dialog uses (it applies only the diff).
+let isEditingGroupMember = false; // keeps loadGroups() from rebuilding the table under an open picker
+
+async function setGroupMembers(groupName, usernames) {
+  try {
+    const res = await fetch(`/api/groups/${encodeURIComponent(groupName)}/members`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ usernames }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      showToast(apiErrorMessage(data, res), true);
+    }
+  } catch (err) {
+    showToast(t("msg.connectionErrorDetail", { detail: err.message }), true);
+  }
+  isEditingGroupMember = false;
+  await loadGroups();
+  await loadUsers();
+}
+
+function memberDisplayName(username) {
+  const u = lastKnownUsersData.find((x) => x.username === username);
+  return (u && u.display_name) || username;
+}
+
+function renderMemberChips(cell, group) {
+  cell.textContent = "";
+  const members = group.members || [];
+  const wrap = document.createElement("div");
+  wrap.className = "member-chips";
+  if (!members.length) {
+    const none = document.createElement("span");
+    none.className = "member-none";
+    none.textContent = t("ui.groups.noMembers");
+    wrap.appendChild(none);
+  }
+  for (const username of members) {
+    const chip = document.createElement("span");
+    chip.className = "member-chip";
+    chip.title = username;
+    const label = document.createElement("span");
+    label.textContent = memberDisplayName(username);
+    const x = document.createElement("button");
+    x.type = "button";
+    x.className = "member-chip-x";
+    x.textContent = "\u00d7";
+    x.title = t("ui.groups.removeMemberTitle", { user: username });
+    x.setAttribute("aria-label", x.title);
+    x.addEventListener("click", () => setGroupMembers(group.name, members.filter((m) => m !== username)));
+    chip.append(label, x);
+    wrap.appendChild(chip);
+  }
+  const candidates = lastKnownUsersData.filter((u) => !members.includes(u.username));
+  if (candidates.length) {
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "member-chip member-chip-add";
+    add.textContent = t("ui.groups.addMemberBtn");
+    add.addEventListener("click", () => {
+      isEditingGroupMember = true;
+      const select = document.createElement("select");
+      select.className = "member-picker";
+      const placeholder = document.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = t("ui.groups.pickUser");
+      select.appendChild(placeholder);
+      for (const u of candidates) {
+        const opt = document.createElement("option");
+        opt.value = u.username;
+        opt.textContent = u.display_name || u.username;
+        select.appendChild(opt);
+      }
+      select.addEventListener("change", () => {
+        if (select.value) setGroupMembers(group.name, members.concat(select.value));
+      });
+      select.addEventListener("blur", () => {
+        // Picker abandoned without choosing: put the "+ Add" chip back.
+        if (!select.value) { isEditingGroupMember = false; select.replaceWith(add); }
+      });
+      add.replaceWith(select);
+      select.focus();
+    });
+    wrap.appendChild(add);
+  }
+  cell.appendChild(wrap);
+}
+
 function renderGroups(groupsList) {
   groupsContainer.innerHTML = "";
   if (!groupsList.length) {
@@ -2678,7 +2777,7 @@ function renderGroups(groupsList) {
     const row = groupRowTemplate.content.cloneNode(true);
     window.i18n.applyTranslations(row);
     row.querySelector(".display-name").textContent = g.name;
-    row.querySelector(".members").textContent = g.members && g.members.length ? g.members.join(", ") : t("ui.groups.noMembers");
+    renderMemberChips(row.querySelector(".members"), g);
     row.querySelector(".edit-members-btn").addEventListener("click", () => openGroupMembersDialog(g));
     row.querySelector(".delete-btn").addEventListener("click", () => deleteGroup(g));
     tbody.appendChild(row);
@@ -2688,7 +2787,7 @@ function renderGroups(groupsList) {
 }
 
 async function loadGroups() {
-  if (groupDialog.open || groupMembersDialog.open) return;
+  if (groupDialog.open || groupMembersDialog.open || isEditingGroupMember) return;
   try {
     const res = await fetch("/api/groups");
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -4102,7 +4201,7 @@ function renderNetwork(data) {
     `;
     ifaceCards.appendChild(card);
 
-    if (data.backend === "networkmanager") {
+    if (data.backend === "networkmanager" || data.backend === "ifupdown") {
       const editBtn = document.createElement("button");
       editBtn.type = "button";
       editBtn.className = "link-btn";
@@ -4361,7 +4460,7 @@ function logEntryDetail(ev) {
   // when a code isn't recognized, so this only prefers the translated
   // form when it actually resolved to something more specific than that.
   if (ev.status === "failure" && /^[a-z_]+\.[a-z_]+$/.test(raw)) {
-    const translated = window.i18n.errorText(raw);
+    const translated = window.i18n.errorText(raw, ev.error_context);
     if (translated && translated !== t("err._unknown")) return translated;
   }
   return raw;
@@ -4487,8 +4586,12 @@ setInterval(loadLog, REFRESH_MS);
 
 function rerenderEverything() {
   renderRaid(lastRaidData);
-  renderDisks(lastDisksData);
+  renderSummaryStorage();
   if (diskCardsTabContainer) renderDisks(lastDisksData, diskCardsTabContainer, "disks-tab-cards");
+  // Live cards carry translated titles/axis text - rebuild them.
+  summaryEls.system.innerHTML = "";
+  summaryEls.network.innerHTML = "";
+  renderSummaryLive();
   loadRawDisks(); // not cache-driven like the others - has no lastX variable of its own, a fresh fetch is cheap and guarantees correctness
   renderUsers(lastKnownUsersData);
   renderGroupsChecklist(lastKnownGroupsData);
@@ -4505,6 +4608,305 @@ function rerenderEverything() {
 // stays visible across every tab.
 // --------------------------------------------------------------------
 
+// --------------------------------------------------------------------
+// Summary tab: three fixed sections (Storage / System / Network).
+// Section order is draggable; cards reorder only inside their own
+// section; right-click on a section title (or its ... button) opens a
+// checklist of everything that section could show. Order and hidden
+// items are stored server-side via the generic /api/layout/<key> list
+// store, like the card order always was.
+// History for the charts is in memory only (ring buffer, ~5 min at the
+// statusbar's 2 s poll) - a service restart or page reload starts it
+// empty, nothing is written to disk.
+// --------------------------------------------------------------------
+
+const SUMMARY_HISTORY_MAX = 150;
+const SUMMARY_HIDDEN_KEY = "summary-hidden";
+const summaryHistory = { cpu: [], mem: [], nets: {} };
+let summaryNetNames = [];
+let summaryLiveSeen = false;
+let summaryLiveUnavailable = false;
+let lastSummaryLive = null;
+
+const summaryEls = {
+  storage: document.getElementById("summary-storage"),
+  system: document.getElementById("summary-system"),
+  network: document.getElementById("summary-network"),
+};
+const summaryMenuEl = document.getElementById("summary-menu");
+
+function summaryHiddenSet() {
+  return new Set(cardOrderCache[SUMMARY_HIDDEN_KEY] || []);
+}
+
+function pushHistory(arr, value) {
+  arr.push(value);
+  if (arr.length > SUMMARY_HISTORY_MAX) arr.shift();
+}
+
+// Hand-rolled SVG line chart. series: [{values, cls}], values newest
+// last, right-aligned so a fresh history grows in from the right edge.
+// fixedMax: 100 for percentages; otherwise scaled to the visible peak
+// with a floor so an idle line doesn't zoom into noise.
+function lineChartSvg(series, { fixedMax = null, floorMax = 1 } = {}) {
+  const W = 300;
+  const H = 64;
+  const step = W / (SUMMARY_HISTORY_MAX - 1);
+  const peak = Math.max(floorMax, ...series.map((s) => Math.max(0, ...s.values)));
+  const max = fixedMax || peak * 1.1;
+  let out = `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img">`;
+  out += `<line class="chart-grid" x1="0" y1="${H / 2}" x2="${W}" y2="${H / 2}"/>`;
+  series.forEach((s, idx) => {
+    if (!s.values.length) return;
+    const n = s.values.length;
+    const pts = s.values.map((v, i) => {
+      const x = W - (n - 1 - i) * step;
+      const y = H - Math.min(v / max, 1) * (H - 2) - 1;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    if (idx === 0) {
+      const firstX = W - (n - 1) * step;
+      out += `<polygon class="chart-area ${s.cls}" points="${firstX.toFixed(1)},${H} ${pts.join(" ")} ${W},${H}"/>`;
+    }
+    out += `<polyline class="chart-line ${s.cls}" points="${pts.join(" ")}"/>`;
+  });
+  return out + "</svg>";
+}
+
+function chartAxisHtml() {
+  return `<div class="chart-axis"><span>${t("ui.summary.chartStart")}</span><span>${t("ui.summary.chartNow")}</span></div>`;
+}
+
+function buildLiveCard(id, title) {
+  const art = document.createElement("article");
+  art.className = "card live-card";
+  art.dataset.cardId = id;
+  art.draggable = true;
+  art.innerHTML =
+    `<div class="card-head"><span class="name"></span><span class="live-val"></span></div>` +
+    `<div class="chart-wrap"></div>${chartAxisHtml()}`;
+  art.querySelector(".name").textContent = title;
+  return art;
+}
+
+// Keep a column's cards in `ids` order without recreating the ones that
+// already exist (they update every 2 s; rebuilding would also cancel a
+// drag in progress).
+function reconcileCards(container, ids, create) {
+  container.querySelectorAll(":scope > .empty-state").forEach((e) => e.remove());
+  const existing = new Map();
+  container.querySelectorAll(":scope > .card").forEach((el) => existing.set(el.dataset.cardId, el));
+  for (const [id, el] of existing) if (!ids.includes(id)) el.remove();
+  ids.forEach((id, i) => {
+    const el = existing.get(id) || create(id);
+    const at = container.children[i];
+    if (at !== el) container.insertBefore(el, at || null);
+  });
+  if (!ids.length) emptyState(container, t("ui.summary.nothingShown"));
+}
+
+function summaryOrderedIds(key, ids) {
+  const fake = ids.map((id) => ({ id }));
+  return applyCardOrder(key, fake, (x) => x.id).map((x) => x.id);
+}
+
+function summaryAllItems(section) {
+  if (section === "system") {
+    return [{ id: "sys:cpu", label: t("ui.summary.cpuTitle") }, { id: "sys:mem", label: t("ui.summary.memTitle") }];
+  }
+  if (section === "network") {
+    return summaryNetNames.map((n) => ({ id: `net:${n}`, label: n }));
+  }
+  const items = [];
+  for (const a of lastRaidData) items.push({ id: `raid:${a.name}`, label: `${a.path || a.name} (${(a.level || "").toUpperCase()})` });
+  for (const d of lastDisksData) items.push({ id: `disk:${d.name}`, label: `${d.path || d.name}${d.model ? " - " + d.model : ""}` });
+  return items;
+}
+
+function summaryVisibleIds(section, orderKey) {
+  const hidden = summaryHiddenSet();
+  const ids = summaryAllItems(section).map((i) => i.id).filter((id) => !hidden.has(id));
+  return summaryOrderedIds(orderKey, ids);
+}
+
+function renderSummaryStorage() {
+  if (draggedCard || !summaryEls.storage) return;
+  const container = summaryEls.storage;
+  const hidden = summaryHiddenSet();
+  const entries = [];
+  for (const a of lastRaidData) if (!hidden.has(`raid:${a.name}`)) entries.push({ id: `raid:${a.name}`, kind: "raid", data: a });
+  for (const d of lastDisksData) if (!hidden.has(`disk:${d.name}`)) entries.push({ id: `disk:${d.name}`, kind: "disk", data: d });
+  const ordered = applyCardOrder("summary-storage", entries, (e) => e.id);
+  // The system disk always leads, as it always did.
+  ordered.sort((a, b) => (b.data.is_boot_disk ? 1 : 0) - (a.data.is_boot_disk ? 1 : 0));
+
+  container.innerHTML = "";
+  if (!ordered.length) {
+    emptyState(container, summaryAllItems("storage").length ? t("ui.summary.nothingShown") : t("msg.empty.disks"));
+    return;
+  }
+  for (const e of ordered) {
+    const node = e.kind === "disk" ? buildDiskCard(e.data) : buildSummaryRaidCard(e.data);
+    const card = e.kind === "disk" ? node.querySelector(".card") : node;
+    card.dataset.cardId = e.id;
+    container.appendChild(node);
+  }
+}
+
+// Compact, monitoring-only array card (management stays in the Disks
+// and arrays tab).
+function buildSummaryRaidCard(arr) {
+  const art = document.createElement("article");
+  art.className = "card";
+  art.draggable = true;
+  art.innerHTML =
+    `<div class="card-head"><span class="badge"></span><span class="name"></span><span class="level pill"></span></div>` +
+    `<dl class="facts"><div><dt>${t("ui.raidCard.state")}</dt><dd class="state"></dd></div></dl>` +
+    `<div class="usage-bar"></div><div class="sync-slot"></div>`;
+  art.querySelector(".badge").classList.add(arr.health || "unknown");
+  art.querySelector(".name").textContent = arr.path || arr.name;
+  art.querySelector(".level").textContent = (arr.level || "").toUpperCase();
+  art.querySelector(".state").textContent = arr.array_state || (arr.active ? "active" : "inactive");
+  renderUsageBar(art.querySelector(".usage-bar"), arr.usage);
+  if (raidIsSyncing(arr)) {
+    art.querySelector(".sync-slot").appendChild(buildSyncProgress(arr));
+    art.querySelector(".badge").classList.toggle("recovering", arr.progress_action === "recovery");
+  }
+  return art;
+}
+
+function renderSummaryLive() {
+  if (!summaryEls.system) return;
+  const hidden = summaryHiddenSet();
+  const sysIds = summaryOrderedIds("summary-system", ["sys:cpu", "sys:mem"].filter((id) => !hidden.has(id)));
+  if (!draggedCard) {
+    reconcileCards(summaryEls.system, sysIds, (id) => buildLiveCard(id, id === "sys:cpu" ? t("ui.summary.cpuTitle") : t("ui.summary.memTitle")));
+    const netIds = summaryOrderedIds("summary-network", summaryNetNames.map((n) => `net:${n}`).filter((id) => !hidden.has(id)));
+    reconcileCards(summaryEls.network, netIds, (id) => buildLiveCard(id, id.slice(4)));
+  }
+
+  const setCard = (container, id, valueHtml, chartHtml) => {
+    const el = container.querySelector(`:scope > .card[data-card-id="${CSS.escape(id)}"]`);
+    if (!el) return;
+    el.querySelector(".live-val").innerHTML = valueHtml;
+    el.querySelector(".chart-wrap").innerHTML = chartHtml;
+  };
+  const d = lastSummaryLive;
+  const dash = "\u2013";
+  if (summaryLiveUnavailable || !d) {
+    const txt = summaryLiveUnavailable ? t("ui.statusbar.unavailable") : dash;
+    setCard(summaryEls.system, "sys:cpu", txt, "");
+    setCard(summaryEls.system, "sys:mem", txt, "");
+    return;
+  }
+  setCard(summaryEls.system, "sys:cpu", `${d.cpu_percent.toFixed(1)}%`,
+    lineChartSvg([{ values: summaryHistory.cpu, cls: "s-cpu" }], { fixedMax: 100 }));
+  setCard(summaryEls.system, "sys:mem", `${d.mem_percent.toFixed(1)}% <span class="live-sub">${d.mem_used_gib} / ${d.mem_total_gib} GiB</span>`,
+    lineChartSvg([{ values: summaryHistory.mem, cls: "s-mem" }], { fixedMax: 100 }));
+  for (const name of summaryNetNames) {
+    const info = (d.net_interfaces || {})[name];
+    const h = summaryHistory.nets[name] || { up: [], down: [] };
+    setCard(summaryEls.network, `net:${name}`,
+      `<span class="up">\u2191 ${formatRate(info && info.up)}</span> <span class="sep">/</span> <span class="down">\u2193 ${formatRate(info && info.down)}</span>`,
+      lineChartSvg([{ values: h.down, cls: "s-down" }, { values: h.up, cls: "s-up" }], { floorMax: 10 * 1024 }));
+  }
+}
+
+function updateSummaryLive(data) {
+  summaryLiveUnavailable = false;
+  lastSummaryLive = data;
+  pushHistory(summaryHistory.cpu, data.cpu_percent);
+  pushHistory(summaryHistory.mem, data.mem_percent);
+  const nics = data.net_interfaces || {};
+  summaryNetNames = Object.keys(nics).sort();
+  for (const name of summaryNetNames) {
+    const h = (summaryHistory.nets[name] = summaryHistory.nets[name] || { up: [], down: [] });
+    pushHistory(h.up, nics[name].up_bps);
+    pushHistory(h.down, nics[name].down_bps);
+  }
+  renderSummaryLive();
+}
+
+function updateSummaryUnavailable() {
+  summaryLiveUnavailable = true;
+  renderSummaryLive();
+}
+
+// ---- show/hide checklist -------------------------------------------------
+
+let summaryMenuSection = null;
+
+function closeSummaryMenu() {
+  summaryMenuEl.hidden = true;
+  summaryMenuSection = null;
+}
+
+function openSummaryMenu(section, x, y) {
+  summaryMenuSection = section;
+  const items = summaryAllItems(section);
+  const hidden = summaryHiddenSet();
+  summaryMenuEl.innerHTML = "";
+  const title = document.createElement("div");
+  title.className = "summary-menu-title";
+  title.textContent = t("ui.summary.menuTitle");
+  summaryMenuEl.appendChild(title);
+  if (!items.length) {
+    const p = document.createElement("p");
+    p.className = "empty-state";
+    p.textContent = t("ui.summary.menuEmpty");
+    summaryMenuEl.appendChild(p);
+  }
+  for (const item of items) {
+    const label = document.createElement("label");
+    label.className = "inline";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = !hidden.has(item.id);
+    cb.addEventListener("change", () => {
+      const now = summaryHiddenSet();
+      if (cb.checked) now.delete(item.id); else now.add(item.id);
+      saveCardOrder(SUMMARY_HIDDEN_KEY, Array.from(now));
+      if (section === "storage") renderSummaryStorage(); else renderSummaryLive();
+    });
+    label.append(cb, ` ${item.label}`);
+    summaryMenuEl.appendChild(label);
+  }
+  summaryMenuEl.hidden = false;
+  const rect = summaryMenuEl.getBoundingClientRect();
+  summaryMenuEl.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
+  summaryMenuEl.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))}px`;
+}
+
+document.querySelectorAll("[data-summary-title]").forEach((h2) => {
+  h2.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    openSummaryMenu(h2.dataset.summaryTitle, ev.clientX, ev.clientY);
+  });
+});
+document.querySelectorAll("[data-summary-menu]").forEach((btn) => {
+  btn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const r = btn.getBoundingClientRect();
+    openSummaryMenu(btn.dataset.summaryMenu, r.left, r.bottom + 4);
+  });
+});
+document.addEventListener("click", (ev) => {
+  if (!summaryMenuEl.hidden && !summaryMenuEl.contains(ev.target)) closeSummaryMenu();
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") closeSummaryMenu();
+});
+
+function initSummary() {
+  const sections = document.getElementById("summary-sections");
+  wireSectionDragging(sections, "summary-sections", { horizontal: true });
+  wireCardDragging(summaryEls.storage, "summary-storage");
+  wireCardDragging(summaryEls.system, "summary-system");
+  wireCardDragging(summaryEls.network, "summary-network");
+  applySavedSectionOrder(sections, "summary-sections");
+  renderSummaryLive();
+}
+
 function formatRate(rate) {
   if (!rate) return "\u2013";
   const val = Number.isInteger(rate.value) ? rate.value : rate.value.toFixed(1);
@@ -4513,14 +4915,8 @@ function formatRate(rate) {
 
 async function loadStatusbar() {
   const dot = document.getElementById("statusbar-dot");
-  // Same fetch feeds the plain summary cards below (his explicit ask,
-  // for now: same numbers as the statusbar, no charts yet - the full
-  // customizable/chart version is a separate, larger project to come
-  // back to later) - reused rather than a second request for the
-  // exact same data.
-  const summaryCpuEl = document.getElementById("summary-cpu-val");
-  const summaryMemEl = document.getElementById("summary-mem-val");
-  const summaryNetEl = document.getElementById("summary-net-val");
+  // The same fetch also feeds the Summary tab's live cards and charts
+  // (see updateSummaryLive) - one request, not two.
   try {
     const res = await fetch("/api/system-stats");
     const data = await res.json();
@@ -4535,9 +4931,7 @@ async function loadStatusbar() {
         el.textContent = t("ui.statusbar.unavailable");
         el.title = detail;
       }
-      if (summaryCpuEl) summaryCpuEl.textContent = t("ui.statusbar.unavailable");
-      if (summaryMemEl) summaryMemEl.textContent = t("ui.statusbar.unavailable");
-      if (summaryNetEl) summaryNetEl.textContent = t("ui.statusbar.unavailable");
+      updateSummaryUnavailable();
       if (dot) dot.style.background = "var(--crit)";
       return;
     }
@@ -4556,12 +4950,7 @@ async function loadStatusbar() {
       `<span class="up">\u2191 ${formatRate(data.net_up)}</span><span class="sep">/</span><span class="down">\u2193 ${formatRate(data.net_down)}</span>`;
     if (dot) dot.style.background = "var(--ok)";
 
-    if (summaryCpuEl) summaryCpuEl.textContent = `${data.cpu_percent.toFixed(1)}%`;
-    if (summaryMemEl) summaryMemEl.textContent = `${data.mem_percent.toFixed(1)}% (${data.mem_used_gib} / ${data.mem_total_gib} GiB)`;
-    if (summaryNetEl) {
-      summaryNetEl.innerHTML =
-        `<span class="up">\u2191 ${formatRate(data.net_up)}</span> <span class="sep">/</span> <span class="down">\u2193 ${formatRate(data.net_down)}</span>`;
-    }
+    updateSummaryLive(data);
   } catch (err) {
     if (dot) dot.style.background = "var(--crit)";
   }
@@ -4794,7 +5183,14 @@ loadUsers();
 setInterval(loadUsers, REFRESH_MS);
 loadSshKeys();
 setInterval(loadSshKeys, REFRESH_MS);
-loadCardOrder("disks").then(() => {
+Promise.all([
+  loadCardOrder("disks"),
+  loadCardOrder("summary-storage"),
+  loadCardOrder("summary-system"),
+  loadCardOrder("summary-network"),
+  loadCardOrder(SUMMARY_HIDDEN_KEY),
+]).then(() => {
+  initSummary();
   refresh();
   setInterval(refresh, REFRESH_MS);
 });

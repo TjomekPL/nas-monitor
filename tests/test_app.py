@@ -107,12 +107,12 @@ class TestApiNetworkSetHostname(unittest.TestCase):
         self.client = app_module.app.test_client()
 
     def test_success(self):
-        with mock.patch.object(app_module.network_mutate, "set_hostname", return_value={"success": True, "hostname": "nas-mon"}):
-            res = self.client.post("/api/network/hostname", json={"hostname": "nas-mon"})
+        with mock.patch.object(app_module.network_mutate, "set_hostname", return_value={"success": True, "hostname": "nas1"}):
+            res = self.client.post("/api/network/hostname", json={"hostname": "nas1"})
         self.assertEqual(res.status_code, 200)
         data = res.get_json()
         self.assertTrue(data["success"])
-        self.assertEqual(data["hostname"], "nas-mon")
+        self.assertEqual(data["hostname"], "nas1")
 
     def test_failure(self):
         with mock.patch.object(app_module.network_mutate, "set_hostname", return_value={"success": False, "error_code": "network.invalid_hostname", "error_context": {}}):
@@ -368,3 +368,23 @@ class TestCsrfOriginCheck(unittest.TestCase):
     def test_get_is_never_checked(self):
         res = self.client.get("/api/layout/summary", base_url="https://nas.local", headers={"Origin": "https://evil.example"})
         self.assertNotEqual(res.status_code, 403)
+
+
+class TestApiUsersDeleteMissingAccount(unittest.TestCase):
+    """Regression: a stale page deleting an account that's already gone
+    used to crash with a 500 (KeyError from pwd.getpwnam in ssh_keys)."""
+
+    def test_missing_user_is_a_clean_404_and_nothing_is_cleaned_up(self):
+        from nas_monitor import app as app_module
+        with mock.patch.object(app_module.users, "user_exists", return_value=False), \
+             mock.patch.object(app_module.smb, "remove_user") as remove_smb, \
+             mock.patch.object(app_module.smb_shares, "remove_user_from_all_shares") as strip_shares:
+            res = app_module.app.test_client().post("/api/users/ghost/delete", json={})
+        self.assertEqual(res.status_code, 404)
+        self.assertEqual(res.get_json()["error_code"], "users.not_found")
+        remove_smb.assert_not_called()
+        strip_shares.assert_not_called()
+
+    def test_get_deployments_survives_a_missing_account(self):
+        from nas_monitor import ssh_keys
+        self.assertEqual(ssh_keys.get_deployments("ghost-account-xyz"), [])

@@ -45,10 +45,10 @@ class TestSetupAdmin(SetupAdminTestCase):
         self.assertEqual(code, 1)
 
     def test_custom_username(self):
-        code = self.run_with_stdin("wieslaw\ncorrecthorse9\n")
+        code = self.run_with_stdin("jan\ncorrecthorse9\n")
         self.assertEqual(code, 0)
         from nas_monitor import auth
-        self.assertEqual(auth.get_username(), "wieslaw")
+        self.assertEqual(auth.get_username(), "jan")
 
 
 if __name__ == "__main__":

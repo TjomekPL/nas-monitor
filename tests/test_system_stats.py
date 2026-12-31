@@ -29,7 +29,13 @@ def test_get_live_stats_computes_rate_from_two_samples():
 
     fake_psutil = MagicMock()
     fake_psutil.disk_io_counters.side_effect = [before_disk, after_disk]
-    fake_psutil.net_io_counters.side_effect = [before_net, after_net]
+    nic_before = MagicMock(bytes_sent=100, bytes_recv=200)
+    nic_after = MagicMock(bytes_sent=100 + 2048, bytes_recv=200 + 4096)
+    lo_before = MagicMock(bytes_sent=0, bytes_recv=0)
+    lo_after = MagicMock(bytes_sent=999, bytes_recv=999)
+    totals = iter([before_net, after_net])
+    pernic = iter([{"eth0": nic_before, "lo": lo_before, "docker0": nic_before, "veth9": nic_before}, {"eth0": nic_after, "lo": lo_after, "docker0": nic_after, "veth9": nic_after}])
+    fake_psutil.net_io_counters.side_effect = lambda pernic_=None, **kw: next(pernic) if kw.get("pernic") else next(totals)
     fake_psutil.cpu_percent.return_value = 12.3
     fake_psutil.virtual_memory.return_value = fake_mem
 
@@ -45,6 +51,11 @@ def test_get_live_stats_computes_rate_from_two_samples():
     assert result["disk_write"] == {"value": 1.0, "unit": "KiB/s"}
     assert result["net_up"] == {"value": 4.0, "unit": "KiB/s"}
     assert result["net_down"] == {"value": 8.0, "unit": "KiB/s"}
+    # Per-interface rates: real names, loopback excluded.
+    assert list(result["net_interfaces"]) == ["eth0"]
+    assert result["net_interfaces"]["eth0"]["up_bps"] == 2048
+    assert result["net_interfaces"]["eth0"]["down_bps"] == 4096
+    assert result["net_interfaces"]["eth0"]["up"] == {"value": 2.0, "unit": "KiB/s"}
 
 
 def test_get_live_stats_reports_unavailable_when_psutil_missing():

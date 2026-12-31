@@ -23,17 +23,17 @@ class OplogTestCase(unittest.TestCase):
 
 class TestLogEvent(OplogTestCase):
     def test_records_success_event(self):
-        entry = oplog.log_event("users", "create", "success", params={"username": "wieslaw"})
+        entry = oplog.log_event("users", "create", "success", params={"username": "jan"})
         self.assertEqual(entry["status"], "success")
         self.assertEqual(entry["category"], "users")
         self.assertEqual(entry["action"], "create")
-        self.assertEqual(entry["params"], {"username": "wieslaw"})
+        self.assertEqual(entry["params"], {"username": "jan"})
         self.assertEqual(entry["message"], "")
         self.assertIn("timestamp", entry)
 
         events = oplog.list_events()
         self.assertEqual(len(events), 1)
-        self.assertEqual(events[0]["params"]["username"], "wieslaw")
+        self.assertEqual(events[0]["params"]["username"], "jan")
 
     def test_records_failure_with_message(self):
         oplog.log_event("shares", "create", "failure", params={"name": "test"}, message="testparm error: bad path")
@@ -139,3 +139,11 @@ class TestListEventsTimeRange(OplogTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestErrorContext(OplogTestCase):
+    def test_error_context_is_stored_only_when_given(self):
+        with_ctx = oplog.log_event("raid", "create", "failure", message="raid.x", error_context={"device": "/dev/sdb"})
+        without = oplog.log_event("raid", "create", "failure", message="raid.x")
+        self.assertEqual(with_ctx["error_context"], {"device": "/dev/sdb"})
+        self.assertNotIn("error_context", without)

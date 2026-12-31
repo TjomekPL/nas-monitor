@@ -61,41 +61,32 @@
 
   <main>
     <div class="tab-panel" data-tab="summary">
-      <section>
-        <h2 data-i18n="ui.disks.disksHeading">Dyski</h2>
-        <p class="subtitle" data-i18n="ui.summary.disksSubtitle">Przeciągnij karty, żeby zmienić kolejność - zapamiętywana na stałe.</p>
-        <div id="disks-container" class="cards" data-drag-section="disks"></div>
-      </section>
+      <div id="summary-sections" class="summary-sections">
+        <section data-section-id="storage" draggable="true">
+          <div class="section-head">
+            <h2 data-summary-title="storage" data-i18n="ui.summary.storageHeading">Storage</h2>
+            <button type="button" class="section-menu-btn" data-summary-menu="storage" data-i18n-title="ui.summary.menuBtnTitle" title="Wybierz, co pokazywać">&#8943;</button>
+          </div>
+          <div id="summary-storage" class="summary-col" data-drag-section="summary-storage"></div>
+        </section>
 
-      <section>
-        <h2 data-i18n="ui.summary.systemHeading">System</h2>
-        <div class="cards">
-          <article class="card">
-            <div class="card-head"><span class="name" data-i18n="ui.summary.cpuTitle">CPU</span></div>
-            <dl class="facts">
-              <div><dt data-i18n="ui.summary.usage">Użycie</dt><dd id="summary-cpu-val">&ndash;</dd></div>
-            </dl>
-          </article>
-          <article class="card">
-            <div class="card-head"><span class="name" data-i18n="ui.summary.memTitle">Pamięć</span></div>
-            <dl class="facts">
-              <div><dt data-i18n="ui.summary.usage">Użycie</dt><dd id="summary-mem-val">&ndash;</dd></div>
-            </dl>
-          </article>
-        </div>
-      </section>
+        <section data-section-id="system" draggable="true">
+          <div class="section-head">
+            <h2 data-summary-title="system" data-i18n="ui.summary.systemHeading">System</h2>
+            <button type="button" class="section-menu-btn" data-summary-menu="system" data-i18n-title="ui.summary.menuBtnTitle" title="Wybierz, co pokazywać">&#8943;</button>
+          </div>
+          <div id="summary-system" class="summary-col" data-drag-section="summary-system"></div>
+        </section>
 
-      <section>
-        <h2 data-i18n="ui.summary.networkHeading">Sieć</h2>
-        <div class="cards">
-          <article class="card">
-            <div class="card-head"><span class="name" data-i18n="ui.summary.networkTitle">Główne połączenie</span></div>
-            <dl class="facts">
-              <div><dt data-i18n="ui.summary.throughput">Przepustowość</dt><dd id="summary-net-val">&ndash;</dd></div>
-            </dl>
-          </article>
-        </div>
-      </section>
+        <section data-section-id="network" draggable="true">
+          <div class="section-head">
+            <h2 data-summary-title="network" data-i18n="ui.summary.networkHeading">Sieć</h2>
+            <button type="button" class="section-menu-btn" data-summary-menu="network" data-i18n-title="ui.summary.menuBtnTitle" title="Wybierz, co pokazywać">&#8943;</button>
+          </div>
+          <div id="summary-network" class="summary-col" data-drag-section="summary-network"></div>
+        </section>
+      </div>
+      <div id="summary-menu" class="summary-menu" hidden></div>
     </div>
 
     <div class="tab-panel" data-tab="disks">
@@ -325,17 +316,17 @@
 
       <label>
         <span class="label-text" data-i18n="ui.deployKeyDialog.hostLabel">Adres/nazwa zdalnego hosta</span>
-        <input type="text" id="deploy-host" required data-i18n-placeholder="ui.deployKeyDialog.hostPlaceholder" placeholder="np. 192.168.0.20" autocomplete="off">
+        <input type="text" id="deploy-host" required data-i18n-placeholder="ui.deployKeyDialog.hostPlaceholder" placeholder="np. 192.168.1.20" autocomplete="off">
       </label>
 
       <label>
-        <span class="label-text" data-i18n="ui.deployKeyDialog.displayNameLabel">Przyjazna nazwa (opcjonalnie, np. "vOMV")</span>
+        <span class="label-text" data-i18n="ui.deployKeyDialog.displayNameLabel">Przyjazna nazwa (opcjonalnie, np. "backup-nas")</span>
         <input type="text" id="deploy-display-name" data-i18n-placeholder="ui.deployKeyDialog.displayNamePlaceholder" placeholder="domyślnie: adres powyżej" autocomplete="off">
       </label>
 
       <label>
         <span class="label-text" data-i18n="ui.deployKeyDialog.remoteUserLabel">Użytkownik na zdalnym urządzeniu</span>
-        <input type="text" id="deploy-remote-user" required data-i18n-placeholder="ui.deployKeyDialog.remoteUserPlaceholder" placeholder="np. wieslaw" autocomplete="off">
+        <input type="text" id="deploy-remote-user" required data-i18n-placeholder="ui.deployKeyDialog.remoteUserPlaceholder" placeholder="np. jan" autocomplete="off">
       </label>
 
       <label>
@@ -359,7 +350,7 @@
       <label id="username-label">
         <span class="label-text" data-i18n="ui.addUserDialog.usernameLabelNew">Nazwa użytkownika</span>
         <input type="text" id="new-username" pattern="[A-Za-z_][A-Za-z0-9_-]{0,31}" required
-               data-i18n-placeholder="ui.addUserDialog.usernamePlaceholder" placeholder="np. Tomek" autocomplete="off">
+               data-i18n-placeholder="ui.addUserDialog.usernamePlaceholder" placeholder="np. Anna" autocomplete="off">
         <span class="field-hint" id="username-preview"></span>
       </label>
 
@@ -632,6 +623,14 @@
       </label>
       <p class="form-error" id="ui-scale-error"></p>
     </form>
+
+    <div class="account-section" id="backup-section">
+      <h4 data-i18n="ui.accountDialog.backupHeading">Kopia zapasowa konfiguracji</h4>
+      <p class="field-hint" data-i18n="ui.accountDialog.backupHint">Panel, Samba (udziały i hasła SMB), konta i grupy, klucze SSH. Plik zawiera sekrety - trzymaj go jak hasło. Odtwarzanie: komenda na serwerze (opis w README).</p>
+      <div class="dialog-actions">
+        <a class="btn-primary" id="backup-download-btn" href="/api/backup/download" download data-i18n="ui.accountDialog.backupBtn">Pobierz kopię</a>
+      </div>
+    </div>
 
     <div class="account-section" id="updates-section">
       <h4 data-i18n="ui.accountDialog.updatesHeading">Aktualizacje</h4>

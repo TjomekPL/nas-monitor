@@ -119,8 +119,11 @@ def get_deployments(username: str) -> list[dict[str, Any]]:
     entries = data.get(username, [])
 
     current_pub = None
-    _, pub_path = _key_paths(username)
-    if os.path.isfile(pub_path):
+    try:
+        _, pub_path = _key_paths(username)
+    except KeyError:  # account no longer exists - there's simply no key on disk
+        pub_path = ""
+    if pub_path and os.path.isfile(pub_path):
         try:
             with open(pub_path, "r") as fh:
                 current_pub = fh.read().strip()
@@ -253,7 +256,7 @@ def deploy_key_to_remote(
     authorized_keys, using remote_password exactly once (an env var, not
     an argv - never written to disk, never logged, never touches argv
     where `ps` could see it). display_name is a purely cosmetic label for
-    the deployments list (e.g. "vOMV") - reverse DNS on a typical home
+    the deployments list (e.g. "backup-nas") - reverse DNS on a typical home
     LAN is unreliable, so this is asked for explicitly instead of guessed."""
     result: dict[str, Any] = {"username": username, "success": False}
 

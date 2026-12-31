@@ -96,6 +96,16 @@ class TestClassifyInterfaceType(unittest.TestCase):
 class TestListInterfaces(unittest.TestCase):
     @mock.patch("nas_monitor.network.system_tools.find_binary", return_value="/usr/sbin/ip")
     @mock.patch("nas_monitor.network.system_tools.run")
+    def test_hides_container_interfaces_but_keeps_vpn(self, mock_run, mock_find, mock_classify, mock_dns):
+        import json as _json
+        raw = [{"ifname": n, "operstate": "UP", "flags": [], "addr_info": []} for n in
+               ("eth0", "docker0", "veth1a2b3c", "br-4f5e6d", "virbr0", "tailscale0", "wg0")]
+        mock_run.side_effect = [(0, _json.dumps(raw), ""), (0, "[]", "")]
+        names = [i["name"] for i in network.list_interfaces()["interfaces"]]
+        self.assertEqual(names, ["eth0", "tailscale0", "wg0"])
+
+    @mock.patch("nas_monitor.network.system_tools.find_binary", return_value="/usr/sbin/ip")
+    @mock.patch("nas_monitor.network.system_tools.run")
     def test_excludes_loopback_includes_others(self, mock_run, mock_find, mock_classify, mock_dns):
         mock_run.side_effect = [
             (0, IP_ADDR_SAMPLE, ""),
@@ -254,9 +264,9 @@ class TestInterfaceDnsServers(unittest.TestCase):
 
 class TestGetHostname(unittest.TestCase):
     @mock.patch("nas_monitor.network.system_tools.find_binary", return_value="/usr/bin/hostnamectl")
-    @mock.patch("nas_monitor.network.system_tools.run", return_value=(0, "HP-G8\n", ""))
+    @mock.patch("nas_monitor.network.system_tools.run", return_value=(0, "workstation\n", ""))
     def test_uses_hostnamectl_when_available(self, mock_run, mock_find):
-        self.assertEqual(network.get_hostname(), "HP-G8")
+        self.assertEqual(network.get_hostname(), "workstation")
 
     @mock.patch("nas_monitor.network.system_tools.find_binary", return_value=None)
     @mock.patch("nas_monitor.network.os.path.isfile", return_value=True)

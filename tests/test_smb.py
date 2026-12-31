@@ -9,7 +9,7 @@ from nas_monitor import smb  # noqa: E402
 
 
 PDBEDIT_SAMPLE = """\
-tomek:1000:Tomek
+anna:1000:Anna
 gosia:1001:Gosia
 share1:1010:
 """
@@ -22,7 +22,7 @@ class TestListSambaUsers(unittest.TestCase):
         mock_run.return_value = (0, PDBEDIT_SAMPLE, "")
         result = smb.list_samba_users()
         self.assertTrue(result["available"])
-        self.assertEqual(result["usernames"], ["gosia", "share1", "tomek"])
+        self.assertEqual(result["usernames"], ["anna", "gosia", "share1"])
 
     @mock.patch("nas_monitor.smb.system_tools.find_binary", return_value=None)
     def test_missing_pdbedit(self, mock_find):

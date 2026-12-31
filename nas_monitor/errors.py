@@ -6,7 +6,7 @@ Shared helpers for building machine-readable failure results.
 Every mutating function in this project returns a dict with "success":
 bool and, on failure, "error_code" (a short, stable, NEVER-translated
 identifier like "users.already_exists") plus "error_context" (values to
-interpolate into the localized message, e.g. {"username": "wieslaw"}).
+interpolate into the localized message, e.g. {"username": "jan"}).
 Nothing in Python ever produces user-facing prose - the actual text for
 each code lives in nas_monitor/static/i18n/{pl,en}.js, so behaviour is
 identical no matter which language the dashboard is showing, and adding

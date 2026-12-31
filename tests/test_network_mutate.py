@@ -1,6 +1,5 @@
 import os
 import sys
-import time
 import tempfile
 import shutil
 import unittest
@@ -275,10 +274,10 @@ class TestSetHostname(unittest.TestCase):
     def test_sets_hostname_and_restarts_avahi_and_samba(self, mock_run, mock_find):
         mock_find.side_effect = lambda name: f"/usr/bin/{name}"
         mock_run.return_value = (0, "", "")
-        result = network_mutate.set_hostname("nas-mon")
+        result = network_mutate.set_hostname("nas1")
         self.assertTrue(result["success"])
-        self.assertEqual(result["hostname"], "nas-mon")
-        mock_run.assert_any_call(["/usr/bin/hostnamectl", "set-hostname", "nas-mon"], timeout=15)
+        self.assertEqual(result["hostname"], "nas1")
+        mock_run.assert_any_call(["/usr/bin/hostnamectl", "set-hostname", "nas1"], timeout=15)
         mock_run.assert_any_call(["/usr/bin/systemctl", "restart", "avahi-daemon"], timeout=15)
         # Real report: a Windows machine kept showing the box under its
         # old name in network browsing well after avahi/.local had
@@ -305,7 +304,7 @@ class TestSetHostname(unittest.TestCase):
 
     @mock.patch.object(network_mutate.system_tools, "find_binary", return_value=None)
     def test_reports_missing_hostnamectl(self, mock_find):
-        result = network_mutate.set_hostname("nas-mon")
+        result = network_mutate.set_hostname("nas1")
         self.assertFalse(result["success"])
         self.assertEqual(result["error_code"], "system.tool_missing")
 
@@ -314,7 +313,7 @@ class TestSetHostname(unittest.TestCase):
     def test_surfaces_hostnamectl_failure(self, mock_run, mock_find):
         mock_find.side_effect = lambda name: f"/usr/bin/{name}"
         mock_run.return_value = (1, "", "hostnamectl: Failed to set hostname")
-        result = network_mutate.set_hostname("nas-mon")
+        result = network_mutate.set_hostname("nas1")
         self.assertFalse(result["success"])
         self.assertEqual(result["error_code"], "system.command_failed")
 
@@ -326,7 +325,7 @@ class TestSetHostname(unittest.TestCase):
         # must not make the whole rename look like it failed.
         mock_find.side_effect = lambda name: f"/usr/bin/{name}"
         mock_run.side_effect = [(0, "", ""), (1, "", "Unit avahi-daemon.service not found."), (0, "", ""), (0, "", "")]
-        result = network_mutate.set_hostname("nas-mon")
+        result = network_mutate.set_hostname("nas1")
         self.assertTrue(result["success"])
         self.assertEqual(len(result["warnings"]), 1)
         self.assertEqual(result["warnings"][0]["code"], "network.avahi_restart_failed")
@@ -339,7 +338,7 @@ class TestSetHostname(unittest.TestCase):
         # failing is just as much a non-fatal warning as avahi's.
         mock_find.side_effect = lambda name: f"/usr/bin/{name}"
         mock_run.side_effect = [(0, "", ""), (0, "", ""), (0, "", ""), (1, "", "Unit nmbd.service not found.")]
-        result = network_mutate.set_hostname("nas-mon")
+        result = network_mutate.set_hostname("nas1")
         self.assertTrue(result["success"])
         self.assertEqual(len(result["warnings"]), 1)
         self.assertEqual(result["warnings"][0]["code"], "network.samba_restart_failed")

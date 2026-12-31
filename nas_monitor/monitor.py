@@ -68,6 +68,7 @@ def get_filesystem_usage(device_path: str) -> dict[str, Any]:
         "mounted": False,
         "mountpoints": [],
         "total_bytes": None,
+        "filesystem_size_bytes": None,
         "used_bytes": None,
         "available_bytes": None,
         "fstype": None,
@@ -103,16 +104,24 @@ def get_filesystem_usage(device_path: str) -> dict[str, Any]:
     if not matches:
         return result
 
-    total = sum(int(m["fssize"]) for m in matches)
+    fs_size = sum(int(m["fssize"]) for m in matches)
     avail = sum(int(m.get("fsavail") or 0) for m in matches)
     if all(m.get("fsused") is not None for m in matches):
         used = sum(int(m["fsused"]) for m in matches)
     else:
-        used = max(total - avail, 0)
+        used = max(fs_size - avail, 0)
+    # The bar's total is what can actually be WRITTEN (used + available),
+    # the same maths as `df`'s Use% - not the raw filesystem size. ext4
+    # keeps 5% of blocks reserved for root by default: they are inside
+    # FSSIZE but never in FSAVAIL, so used/FSSIZE read ~94% on a share
+    # that is completely full as far as Samba is concerned (zero bytes
+    # left to write), and a copy running 50% through showed under 50%.
+    total = used + avail
 
     result["mounted"] = True
     result["mountpoints"] = [m.get("mountpoint") for m in matches]
     result["total_bytes"] = total
+    result["filesystem_size_bytes"] = fs_size
     result["used_bytes"] = used
     result["available_bytes"] = avail
     # First match's fstype is enough here - in practice this device

@@ -5,9 +5,10 @@ Changing IP/gateway/DNS - the one mutation in this whole tool that can
 disconnect the admin from the dashboard itself if it goes wrong. Every
 change is therefore snapshot-then-apply-then-auto-revert: unless
 explicitly confirmed within REVERT_GRACE_SECONDS, the previous config is
-restored automatically. NetworkManager only (via nmcli) - see
-network.detect_backend(); systemd-networkd/ifupdown are out of scope for
-now (each would need a completely different apply/restore mechanism).
+restored automatically. Two backends are supported - NetworkManager (via
+nmcli) and ifupdown (/etc/network/interfaces, see ifupdown.py) - chosen
+by network.detect_backend(); systemd-networkd is still out of scope (it
+would need yet another apply/restore mechanism).
 
 Why this needs state_store (not an in-memory variable): nas-monitor runs
 under gunicorn with multiple worker PROCESSES (see nas-monitor.service),
@@ -35,7 +36,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from nas_monitor import system_tools, state_store, errors, network
+from nas_monitor import system_tools, state_store, errors, network, ifupdown
 
 PENDING_CHANGE_FILE = "network-pending-change.json"
 REVERT_GRACE_SECONDS = 30
@@ -43,6 +44,8 @@ REVERT_GRACE_SECONDS = 30
 # 63 chars max for a single label (hostnamectl only ever sets the one
 # label, not a dotted FQDN).
 _HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
+
+SUPPORTED_BACKENDS = ("networkmanager", "ifupdown")
 
 _active_timer: threading.Timer | None = None
 
@@ -145,7 +148,10 @@ def _revert_if_still_pending(token: str) -> None:
     pending = get_pending_change()
     if not pending or pending.get("token") != token or pending.get("confirmed"):
         return  # already confirmed (by this worker or another), or cleared
-    _set_ipv4(pending["connection"], pending["snapshot"])
+    if pending.get("backend") == "ifupdown":
+        ifupdown.restore(pending["connection"], pending["snapshot"])
+    else:  # records written before ifupdown support have no "backend" key: NetworkManager
+        _set_ipv4(pending["connection"], pending["snapshot"])
     _clear_pending_change()
 
 
@@ -155,7 +161,8 @@ def request_ip_change(
     global _active_timer
     result: dict[str, Any] = {"success": False}
 
-    if network.detect_backend() != "networkmanager":
+    backend = network.detect_backend()
+    if backend not in SUPPORTED_BACKENDS:
         return errors.fail(result, "network.backend_unsupported")
     if get_pending_change():
         return errors.fail(result, "network.change_already_pending")
@@ -172,11 +179,22 @@ def request_ip_change(
     if not gateway_in_subnet(ip, prefixlen, gateway):
         return errors.fail(result, "network.gateway_outside_subnet")
 
-    connection = _connection_for_interface(interface)
-    if connection is None:
-        return errors.fail(result, "network.connection_not_found", interface=interface)
-
-    snapshot = _snapshot_ipv4(connection)
+    if backend == "ifupdown":
+        stanza = ifupdown.find_stanza(interface)
+        if stanza is None:
+            return errors.fail(result, "network.ifupdown_iface_not_found", interface=interface)
+        if stanza["method"] == "manual":
+            # `inet manual` is how bridge/bond members are declared -
+            # turning one into a static host interface would break the
+            # bridge it belongs to.
+            return errors.fail(result, "network.ifupdown_manual_unsupported", interface=interface)
+        connection = interface
+        snapshot = ifupdown.snapshot(interface)
+    else:
+        connection = _connection_for_interface(interface)
+        if connection is None:
+            return errors.fail(result, "network.connection_not_found", interface=interface)
+        snapshot = _snapshot_ipv4(connection)
     if snapshot is None:
         return errors.fail(result, "network.snapshot_failed")
 
@@ -185,6 +203,7 @@ def request_ip_change(
         PENDING_CHANGE_FILE,
         {
             "token": token,
+            "backend": backend,
             "interface": interface,
             "connection": connection,
             "snapshot": snapshot,
@@ -193,13 +212,16 @@ def request_ip_change(
         },
     )
 
-    new_values = {
-        "ipv4.method": "manual",
-        "ipv4.addresses": f"{ip}/{prefixlen}",
-        "ipv4.gateway": gateway,
-        "ipv4.dns": ",".join(dns),
-    }
-    apply_result = _set_ipv4(connection, new_values)
+    if backend == "ifupdown":
+        apply_result = ifupdown.apply_static(interface, ip, int(prefixlen), gateway, dns, snapshot)
+    else:
+        new_values = {
+            "ipv4.method": "manual",
+            "ipv4.addresses": f"{ip}/{prefixlen}",
+            "ipv4.gateway": gateway,
+            "ipv4.dns": ",".join(dns),
+        }
+        apply_result = _set_ipv4(connection, new_values)
     if not apply_result["success"]:
         _clear_pending_change()
         return errors.propagate(result, apply_result, interface=interface)

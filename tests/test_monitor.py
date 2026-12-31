@@ -440,7 +440,7 @@ class TestGetRaidArrays(unittest.TestCase):
             "MD_METADATA=1.2\n"
             "MD_UUID=f8047a4e:21af15f4:4a058ef7:5aaeabbe\n"
             "MD_DEVNAME=0\n"
-            "MD_NAME=nas-mon:0\n"
+            "MD_NAME=nas1:0\n"
             "MD_DEVICE_dev_sde_ROLE=3\n"
             "MD_DEVICE_dev_sde_DEV=/dev/sde\n"
             "MD_DEVICE_dev_sdc_ROLE=1\n"
@@ -555,6 +555,32 @@ class TestHumanSizeIec(unittest.TestCase):
 
 
 class TestGetFilesystemUsage(unittest.TestCase):
+    @mock.patch("nas_monitor.monitor._find_binary", return_value="/usr/bin/lsblk")
+    @mock.patch("nas_monitor.monitor._run")
+    def test_ext4_root_reserve_is_not_counted_as_usable_capacity(self, mock_run, mock_find):
+        # Real numbers from a fresh 2 GiB ext4: ~5% of the filesystem is
+        # reserved for root - in FSSIZE, never in FSAVAIL. The bar must
+        # reach 100% when nothing is left to write, like df does.
+        sample = json.dumps({"blockdevices": [
+            {"name": "md0", "mountpoint": "/srv/md0", "fstype": "ext4", "fssize": 2040373248, "fsavail": 1916198912, "fsused": 24576}
+        ]})
+        mock_run.return_value = (0, sample, "")
+        result = monitor.get_filesystem_usage("/dev/md0")
+        self.assertEqual(result["total_bytes"], 24576 + 1916198912)
+        self.assertEqual(result["filesystem_size_bytes"], 2040373248)
+        full = {"blockdevices": [{"name": "md0", "mountpoint": "/srv/md0", "fstype": "ext4", "fssize": 2040373248, "fsavail": 0, "fsused": 1916223488}]}
+        mock_run.return_value = (0, json.dumps(full), "")
+        result = monitor.get_filesystem_usage("/dev/md0")
+        self.assertEqual(result["used_bytes"], result["total_bytes"])
+
+    @mock.patch("nas_monitor.monitor._find_binary", return_value="/usr/bin/lsblk")
+    @mock.patch("nas_monitor.monitor._run")
+    def test_missing_fsused_falls_back_to_size_minus_avail(self, mock_run, mock_find):
+        sample = json.dumps({"blockdevices": [{"name": "md0", "mountpoint": "/srv/md0", "fstype": "ext4", "fssize": 1000, "fsavail": 400, "fsused": None}]})
+        mock_run.return_value = (0, sample, "")
+        result = monitor.get_filesystem_usage("/dev/md0")
+        self.assertEqual((result["used_bytes"], result["total_bytes"]), (600, 1000))
+
     @mock.patch("nas_monitor.monitor._find_binary", return_value="/usr/bin/lsblk")
     @mock.patch("nas_monitor.monitor._run")
     def test_single_filesystem_directly_on_the_device(self, mock_run, mock_find):

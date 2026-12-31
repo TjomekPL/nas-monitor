@@ -27,8 +27,8 @@ class TestGetKeyStatus(unittest.TestCase):
     @mock.patch("nas_monitor.ssh_keys.os.path.isfile", return_value=False)
     @mock.patch("nas_monitor.ssh_keys.pwd.getpwnam")
     def test_no_key_yet(self, mock_pwnam, mock_isfile):
-        mock_pwnam.return_value = _fake_pwent("tomek", "/bin/bash")
-        result = ssh_keys.get_key_status("tomek")
+        mock_pwnam.return_value = _fake_pwent("anna", "/bin/bash")
+        result = ssh_keys.get_key_status("anna")
         self.assertFalse(result["has_key"])
         self.assertIsNone(result["public_key"])
         self.assertTrue(result["can_login"])
@@ -68,8 +68,8 @@ class TestGenerateKey(unittest.TestCase):
     @mock.patch("nas_monitor.ssh_keys.os.path.isfile", return_value=True)
     @mock.patch("nas_monitor.ssh_keys.pwd.getpwnam")
     def test_refuses_to_overwrite_existing_key(self, mock_pwnam, mock_isfile):
-        mock_pwnam.return_value = _fake_pwent("tomek", "/bin/bash")
-        result = ssh_keys.generate_key("tomek")
+        mock_pwnam.return_value = _fake_pwent("anna", "/bin/bash")
+        result = ssh_keys.generate_key("anna")
         self.assertFalse(result["success"])
         self.assertEqual(result["error_code"], "ssh_keys.already_exists")
 
@@ -80,8 +80,8 @@ class TestGenerateKey(unittest.TestCase):
     @mock.patch("nas_monitor.ssh_keys.os.path.isfile", return_value=False)
     @mock.patch("nas_monitor.ssh_keys.pwd.getpwnam")
     def test_missing_ssh_keygen(self, mock_pwnam, mock_isfile, mock_makedirs, mock_chown, mock_chmod, mock_find):
-        mock_pwnam.return_value = _fake_pwent("tomek", "/bin/bash")
-        result = ssh_keys.generate_key("tomek")
+        mock_pwnam.return_value = _fake_pwent("anna", "/bin/bash")
+        result = ssh_keys.generate_key("anna")
         self.assertFalse(result["success"])
         self.assertEqual(result["error_code"], "system.tool_missing")
         self.assertEqual(result["error_context"]["tool"], "ssh-keygen")
@@ -92,7 +92,7 @@ class TestDeployKeyToRemote(unittest.TestCase):
         self.tmpdir = tempfile.mkdtemp()
         os.makedirs(os.path.join(self.tmpdir, ".ssh"), exist_ok=True)
         with open(os.path.join(self.tmpdir, ".ssh", "id_ed25519.pub"), "w") as fh:
-            fh.write("ssh-ed25519 AAAAtest tomek@nas-monitor\n")
+            fh.write("ssh-ed25519 AAAAtest anna@nas-monitor\n")
         self.state_patch = mock.patch("nas_monitor.ssh_keys.state_store.STATE_DIR", self.tmpdir)
         self.state_patch.start()
 
@@ -102,21 +102,21 @@ class TestDeployKeyToRemote(unittest.TestCase):
 
     @mock.patch("nas_monitor.ssh_keys.get_key_status", return_value={"has_key": True})
     def test_rejects_empty_password(self, mock_status):
-        result = ssh_keys.deploy_key_to_remote("tomek", "192.168.0.20", "wieslaw", "")
+        result = ssh_keys.deploy_key_to_remote("anna", "192.168.0.20", "jan", "")
         self.assertFalse(result["success"])
         self.assertEqual(result["error_code"], "ssh_keys.empty_remote_password")
 
     def test_rejects_bad_hostname(self):
-        result = ssh_keys.deploy_key_to_remote("tomek", "not a host!", "wieslaw", "x")
+        result = ssh_keys.deploy_key_to_remote("anna", "not a host!", "jan", "x")
         self.assertFalse(result["success"])
 
     def test_rejects_bad_remote_username(self):
-        result = ssh_keys.deploy_key_to_remote("tomek", "192.168.0.20", "Not Valid", "x")
+        result = ssh_keys.deploy_key_to_remote("anna", "192.168.0.20", "Not Valid", "x")
         self.assertFalse(result["success"])
 
     @mock.patch("nas_monitor.ssh_keys.get_key_status", return_value={"has_key": False})
     def test_rejects_when_local_user_has_no_key_yet(self, mock_status):
-        result = ssh_keys.deploy_key_to_remote("tomek", "192.168.0.20", "wieslaw", "x")
+        result = ssh_keys.deploy_key_to_remote("anna", "192.168.0.20", "jan", "x")
         self.assertFalse(result["success"])
         self.assertEqual(result["error_code"], "ssh_keys.no_key_yet")
 
@@ -125,22 +125,22 @@ class TestDeployKeyToRemote(unittest.TestCase):
     @mock.patch("nas_monitor.ssh_keys.system_tools.find_binary", side_effect=lambda name: f"/usr/bin/{name}")
     @mock.patch("nas_monitor.ssh_keys.get_key_status", return_value={"has_key": True})
     def test_sends_password_via_env_not_argv(self, mock_status, mock_find, mock_run, mock_pwnam):
-        mock_pwnam.return_value = _fake_pwent("tomek", "/bin/bash", home=self.tmpdir)
-        result = ssh_keys.deploy_key_to_remote("tomek", "192.168.0.20", "wieslaw", "hunter2")
+        mock_pwnam.return_value = _fake_pwent("anna", "/bin/bash", home=self.tmpdir)
+        result = ssh_keys.deploy_key_to_remote("anna", "192.168.0.20", "jan", "hunter2")
         self.assertTrue(result["success"])
         called_cmd = mock_run.call_args[0][0]
         called_kwargs = mock_run.call_args[1]
         self.assertNotIn("hunter2", called_cmd)  # must never appear in argv (visible via ps)
         self.assertEqual(called_kwargs["extra_env"], {"SSHPASS": "hunter2"})
-        self.assertIn("wieslaw@192.168.0.20", called_cmd)
+        self.assertIn("jan@192.168.0.20", called_cmd)
 
     @mock.patch("nas_monitor.ssh_keys.pwd.getpwnam")
     @mock.patch("nas_monitor.ssh_keys.system_tools.run", return_value=(1, "", "Permission denied"))
     @mock.patch("nas_monitor.ssh_keys.system_tools.find_binary", side_effect=lambda name: f"/usr/bin/{name}")
     @mock.patch("nas_monitor.ssh_keys.get_key_status", return_value={"has_key": True})
     def test_propagates_failure(self, mock_status, mock_find, mock_run, mock_pwnam):
-        mock_pwnam.return_value = _fake_pwent("tomek", "/bin/bash")
-        result = ssh_keys.deploy_key_to_remote("tomek", "192.168.0.20", "wieslaw", "wrongpass")
+        mock_pwnam.return_value = _fake_pwent("anna", "/bin/bash")
+        result = ssh_keys.deploy_key_to_remote("anna", "192.168.0.20", "jan", "wrongpass")
         self.assertFalse(result["success"])
         self.assertEqual(result["error_code"], "system.command_failed")
         self.assertIn("Permission denied", result["error_context"]["detail"])
@@ -161,15 +161,15 @@ class TestDeploymentTracking(unittest.TestCase):
     @mock.patch("nas_monitor.ssh_keys.system_tools.find_binary", side_effect=lambda name: f"/usr/bin/{name}")
     @mock.patch("nas_monitor.ssh_keys.get_key_status")
     def test_deploy_records_deployment_and_marks_it_current(self, mock_status, mock_find, mock_run, mock_pwnam):
-        mock_pwnam.return_value = _fake_pwent("tomek", "/bin/bash", home=self.tmpdir)
+        mock_pwnam.return_value = _fake_pwent("anna", "/bin/bash", home=self.tmpdir)
         mock_status.return_value = {"has_key": True}
         os.makedirs(os.path.join(self.tmpdir, ".ssh"), exist_ok=True)
         pub_path = os.path.join(self.tmpdir, ".ssh", "id_ed25519.pub")
         with open(pub_path, "w") as fh:
-            fh.write("ssh-ed25519 AAAAtest tomek@nas-monitor\n")
+            fh.write("ssh-ed25519 AAAAtest anna@nas-monitor\n")
 
-        ssh_keys.deploy_key_to_remote("tomek", "192.168.0.20", "wieslaw", "hunter2")
-        deployments = ssh_keys.get_deployments("tomek")
+        ssh_keys.deploy_key_to_remote("anna", "192.168.0.20", "jan", "hunter2")
+        deployments = ssh_keys.get_deployments("anna")
         self.assertEqual(len(deployments), 1)
         self.assertEqual(deployments[0]["host"], "192.168.0.20")
         self.assertTrue(deployments[0]["is_current"])
@@ -181,38 +181,38 @@ class TestDeploymentTracking(unittest.TestCase):
     @mock.patch("nas_monitor.ssh_keys.system_tools.find_binary", side_effect=lambda name: f"/usr/bin/{name}")
     @mock.patch("nas_monitor.ssh_keys.get_key_status", return_value={"has_key": True})
     def test_deploy_uses_friendly_name_when_given(self, mock_status, mock_find, mock_run, mock_pwnam):
-        mock_pwnam.return_value = _fake_pwent("tomek", "/bin/bash", home=self.tmpdir)
+        mock_pwnam.return_value = _fake_pwent("anna", "/bin/bash", home=self.tmpdir)
         os.makedirs(os.path.join(self.tmpdir, ".ssh"), exist_ok=True)
         with open(os.path.join(self.tmpdir, ".ssh", "id_ed25519.pub"), "w") as fh:
-            fh.write("ssh-ed25519 AAAAtest tomek@nas-monitor\n")
+            fh.write("ssh-ed25519 AAAAtest anna@nas-monitor\n")
 
-        ssh_keys.deploy_key_to_remote("tomek", "192.168.0.20", "wieslaw", "hunter2", display_name="vOMV")
-        deployments = ssh_keys.get_deployments("tomek")
-        self.assertEqual(deployments[0]["display_name"], "vOMV")
+        ssh_keys.deploy_key_to_remote("anna", "192.168.0.20", "jan", "hunter2", display_name="backup-nas")
+        deployments = ssh_keys.get_deployments("anna")
+        self.assertEqual(deployments[0]["display_name"], "backup-nas")
         self.assertEqual(deployments[0]["host"], "192.168.0.20")  # actual connection address unchanged
 
     @mock.patch("nas_monitor.ssh_keys.pwd.getpwnam")
     def test_blank_friendly_name_falls_back_to_host(self, mock_pwnam):
-        mock_pwnam.return_value = _fake_pwent("tomek", "/bin/bash", home=self.tmpdir)
-        ssh_keys._record_deployment("tomek", "192.168.0.20", "wieslaw", "ssh-ed25519 AAAAx", display_name="   ")
-        deployments = ssh_keys.get_deployments("tomek")
+        mock_pwnam.return_value = _fake_pwent("anna", "/bin/bash", home=self.tmpdir)
+        ssh_keys._record_deployment("anna", "192.168.0.20", "jan", "ssh-ed25519 AAAAx", display_name="   ")
+        deployments = ssh_keys.get_deployments("anna")
         self.assertEqual(deployments[0]["display_name"], "192.168.0.20")
 
     @mock.patch("nas_monitor.ssh_keys.pwd.getpwnam")
     def test_regenerating_key_marks_old_deployment_stale(self, mock_pwnam):
-        mock_pwnam.return_value = _fake_pwent("tomek", "/bin/bash", home=self.tmpdir)
+        mock_pwnam.return_value = _fake_pwent("anna", "/bin/bash", home=self.tmpdir)
         os.makedirs(os.path.join(self.tmpdir, ".ssh"), exist_ok=True)
         pub_path = os.path.join(self.tmpdir, ".ssh", "id_ed25519.pub")
 
         with open(pub_path, "w") as fh:
-            fh.write("ssh-ed25519 AAAAoriginal tomek@nas-monitor\n")
-        ssh_keys._record_deployment("tomek", "192.168.0.20", "wieslaw", "ssh-ed25519 AAAAoriginal tomek@nas-monitor")
+            fh.write("ssh-ed25519 AAAAoriginal anna@nas-monitor\n")
+        ssh_keys._record_deployment("anna", "192.168.0.20", "jan", "ssh-ed25519 AAAAoriginal anna@nas-monitor")
 
         # key regenerated - pub file now has DIFFERENT content, deployment record untouched
         with open(pub_path, "w") as fh:
-            fh.write("ssh-ed25519 AAAAbrandnew tomek@nas-monitor\n")
+            fh.write("ssh-ed25519 AAAAbrandnew anna@nas-monitor\n")
 
-        deployments = ssh_keys.get_deployments("tomek")
+        deployments = ssh_keys.get_deployments("anna")
         self.assertEqual(len(deployments), 1)
         self.assertFalse(deployments[0]["is_current"])
 
@@ -226,10 +226,10 @@ class TestDeploymentTracking(unittest.TestCase):
         # string built locally. If this regresses, `grep -vF ""` on the
         # remote would match nothing and silently wipe authorized_keys.
         mock_run.return_value = (0, "", "")
-        pubkey_with_spaces = "ssh-ed25519 AAAAtest tomek@nas-monitor"
-        ssh_keys._record_deployment("tomek", "192.168.0.20", "wieslaw", pubkey_with_spaces)
+        pubkey_with_spaces = "ssh-ed25519 AAAAtest anna@nas-monitor"
+        ssh_keys._record_deployment("anna", "192.168.0.20", "jan", pubkey_with_spaces)
 
-        ssh_keys.remove_deployment("tomek", "192.168.0.20", "wieslaw", "hunter2")
+        ssh_keys.remove_deployment("anna", "192.168.0.20", "jan", "hunter2")
 
         called_cmd = mock_run.call_args[0][0]
         remote_script = called_cmd[-1]
@@ -244,20 +244,20 @@ class TestDeploymentTracking(unittest.TestCase):
     @mock.patch("nas_monitor.ssh_keys.system_tools.run", return_value=(0, "", ""))
     @mock.patch("nas_monitor.ssh_keys.system_tools.find_binary", side_effect=lambda name: f"/usr/bin/{name}")
     def test_remove_deployment_drops_local_record_on_success(self, mock_find, mock_run, mock_pwnam):
-        mock_pwnam.return_value = _fake_pwent("tomek", "/bin/bash", home=self.tmpdir)
-        ssh_keys._record_deployment("tomek", "192.168.0.20", "wieslaw", "ssh-ed25519 AAAAtest x")
-        result = ssh_keys.remove_deployment("tomek", "192.168.0.20", "wieslaw", "hunter2")
+        mock_pwnam.return_value = _fake_pwent("anna", "/bin/bash", home=self.tmpdir)
+        ssh_keys._record_deployment("anna", "192.168.0.20", "jan", "ssh-ed25519 AAAAtest x")
+        result = ssh_keys.remove_deployment("anna", "192.168.0.20", "jan", "hunter2")
         self.assertTrue(result["success"])
-        self.assertEqual(ssh_keys.get_deployments("tomek"), [])
+        self.assertEqual(ssh_keys.get_deployments("anna"), [])
 
     def test_remove_deployment_rejects_unknown_entry(self):
-        result = ssh_keys.remove_deployment("tomek", "1.2.3.4", "nobody", "x")
+        result = ssh_keys.remove_deployment("anna", "1.2.3.4", "nobody", "x")
         self.assertFalse(result["success"])
         self.assertEqual(result["error_code"], "ssh_keys.deployment_not_found")
 
     def test_remove_deployment_rejects_empty_password(self):
-        ssh_keys._record_deployment("tomek", "192.168.0.20", "wieslaw", "ssh-ed25519 AAAAtest x")
-        result = ssh_keys.remove_deployment("tomek", "192.168.0.20", "wieslaw", "")
+        ssh_keys._record_deployment("anna", "192.168.0.20", "jan", "ssh-ed25519 AAAAtest x")
+        result = ssh_keys.remove_deployment("anna", "192.168.0.20", "jan", "")
         self.assertFalse(result["success"])
 
     def test_remote_removal_script_succeeds_when_removed_key_was_the_only_line(self):
@@ -269,7 +269,7 @@ class TestDeploymentTracking(unittest.TestCase):
         # leave the old file in place. Caught by hand once already.
         import subprocess
 
-        key_text = "ssh-ed25519 AAAAonlyline tomek@nas-monitor"
+        key_text = "ssh-ed25519 AAAAonlyline anna@nas-monitor"
         auth_keys_path = os.path.join(self.tmpdir, "authorized_keys")
         with open(auth_keys_path, "w") as fh:
             fh.write(key_text + "\n")

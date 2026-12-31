@@ -5,8 +5,8 @@ Operations log: a record of what nas-monitor has *done* (user/share/key/
 account mutations), not what it has merely displayed. Deliberately NOT a
 raw console-style log - the UI shows a short human header per entry
 (translated from category+action+status+params, e.g.
-"log.users.create.success" -> "Utworzono użytkownika wieslaw" /
-"Created user wieslaw"), and the full raw detail is available on demand
+"log.users.create.success" -> "Utworzono użytkownika jan" /
+"Created user jan"), and the full raw detail is available on demand
 (expand + copy) rather than always visible, since a wall of terminal-
 style text is exactly what discourages people from ever looking at a
 log.
@@ -48,16 +48,19 @@ def _next_id(events: list[dict[str, Any]]) -> int:
     return (max((e.get("id", 0) for e in events), default=0)) + 1
 
 
-def log_event(category: str, action: str, status: str, params: dict[str, Any] | None = None, message: str = "") -> dict[str, Any]:
+def log_event(category: str, action: str, status: str, params: dict[str, Any] | None = None, message: str = "", error_context: dict[str, Any] | None = None) -> dict[str, Any]:
     """Record one operation. status is "success" or "failure". The short
     header line shown collapsed in the UI is resolved at render time by
     nas_monitor/static/i18n/{pl,en}.js from the key "log.<category>.
     <action>.<status>" (e.g. "log.users.create.success"), interpolating
-    params (e.g. {"username": "wieslaw"}). Nothing here is prose - that's
+    params (e.g. {"username": "jan"}). Nothing here is prose - that's
     what lets already-logged history re-render correctly if the admin
     switches language later. message is the full detail (raw error text,
     command output, ...) shown only when the entry is expanded -
-    genuinely technical/raw content, not translated. Never raises - a
+    genuinely technical/raw content, not translated. error_context holds
+    the placeholders (device, array, ...) the error_code's translation
+    needs, stored only for failures that carry some, so the expanded
+    view can render the full sentence instead of a bare template. Never raises - a
     logging failure must not break the operation it's trying to record."""
     data = _load()
     entry = {
@@ -69,6 +72,8 @@ def log_event(category: str, action: str, status: str, params: dict[str, Any] | 
         "params": params or {},
         "message": message or "",
     }
+    if error_context:
+        entry["error_context"] = error_context
     data["events"].append(entry)
     max_entries = data.get("max_entries", DEFAULT_MAX_ENTRIES)
     if len(data["events"]) > max_entries:

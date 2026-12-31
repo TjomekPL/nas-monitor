@@ -236,7 +236,7 @@ class TestCreateRaidArray(unittest.TestCase):
         self.assertTrue(result["success"])
 
     @mock.patch.object(raid_mutate.system_tools, "find_binary", return_value=None)
-    def test_reports_missing_mdadm_tool(self, mock_find):
+    def test_detach_reports_missing_mdadm_tool(self, mock_find):
         result = raid_mutate.detach_member("md0", "/dev/sdb")
         self.assertFalse(result["success"])
         self.assertEqual(result["error_code"], "system.tool_missing")

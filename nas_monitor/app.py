@@ -14,11 +14,11 @@ from __future__ import annotations
 import os
 from datetime import timedelta
 
-from flask import Flask, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, Response, jsonify, redirect, render_template, request, session, url_for
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, disk_labels, layout, raid_mutate, system_update, state_store
+from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, disk_labels, layout, raid_mutate, system_update, state_store, config_backup
 
 # Every account that gets SMB access lands here by default - removable
 # afterward like any other group (just uncheck it in the edit form).
@@ -89,6 +89,31 @@ def _origin_matches_host(origin: str) -> bool:
     return bool(origin_host) and origin_host == host_host and origin_port == host_port
 
 
+def _json_body() -> dict:
+    """The request's JSON body as a dict. A body that isn't a JSON object
+    (a bare number/string/list - never sent by the dashboard itself) counts
+    as empty, so every route's own validation answers with a clean error
+    instead of a 500 from calling .get() on the wrong type."""
+    data = request.get_json(force=True, silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def _field(data: dict, key: str) -> str:
+    """A string field from a request body, stripped. Anything that isn't
+    a string (number, list, null, missing) becomes "" so validation
+    downstream rejects it normally rather than crashing on .strip()."""
+    value = data.get(key)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _grants(value) -> dict:
+    """{name: "rw"|"ro"} access map from a request body; anything that
+    isn't a JSON object counts as empty, and non-string names are dropped."""
+    if not isinstance(value, dict):
+        return {}
+    return {k: v for k, v in value.items() if isinstance(k, str)}
+
+
 @app.before_request
 def csrf_origin_check():
     """CSRF guard for every state-changing request. The panel runs as
@@ -134,8 +159,8 @@ def login():
     if request.method == "GET":
         return render_template("login.html")
 
-    data = request.get_json(force=True, silent=True) or {}
-    username = (data.get("username") or "").strip()
+    data = _json_body()
+    username = _field(data, "username")
     password = data.get("password") or ""
 
     locked, seconds_remaining = auth.is_locked_out(username)
@@ -188,13 +213,13 @@ def api_auth_status():
 
 @app.route("/api/auth/change-password", methods=["POST"])
 def api_auth_change_password():
-    data = request.get_json(force=True, silent=True) or {}
+    data = _json_body()
     current_password = data.get("current_password") or ""
     new_password = data.get("new_password") or ""
 
     result = auth.change_password(current_password, new_password)
     if not result["success"]:
-        oplog.log_event("auth", "change_password", "failure", params={}, message=result.get("error_code", ""))
+        oplog.log_event("auth", "change_password", "failure", params={}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
 
     oplog.log_event("auth", "change_password", "success", params={})
@@ -203,7 +228,7 @@ def api_auth_change_password():
 
 @app.route("/api/auth/session-duration", methods=["POST"])
 def api_auth_session_duration():
-    data = request.get_json(force=True, silent=True) or {}
+    data = _json_body()
     minutes = data.get("minutes")  # null/None = until the browser closes
 
     result = auth.set_session_duration_minutes(minutes)
@@ -214,7 +239,7 @@ def api_auth_session_duration():
 
 @app.route("/api/auth/ui-scale", methods=["POST"])
 def api_auth_ui_scale():
-    data = request.get_json(force=True, silent=True) or {}
+    data = _json_body()
     scale = data.get("scale")
 
     result = auth.set_ui_scale(scale)
@@ -278,13 +303,13 @@ def _persist_raid_config() -> list[dict]:
 
 @app.route("/api/raid/create", methods=["POST"])
 def api_raid_create():
-    data = request.get_json(force=True, silent=True) or {}
+    data = _json_body()
     devices = [d.strip() for d in (data.get("devices") or []) if isinstance(d, str) and d.strip()]
     spares = [d.strip() for d in (data.get("spares") or []) if isinstance(d, str) and d.strip()]
     level = str(data.get("level") or "").strip()
     bitmap = bool(data.get("bitmap", False))
-    label = str(data.get("label") or "").strip()
-    filesystem = str(data.get("filesystem") or "").strip()
+    label = _field(data, "label")
+    filesystem = _field(data, "filesystem")
 
     log_params = {"level": level, "devices": ", ".join(devices)}
     if spares:
@@ -292,7 +317,7 @@ def api_raid_create():
 
     result = raid_mutate.create_raid_array(devices, level, spares=spares, bitmap=bitmap)
     if not result["success"]:
-        oplog.log_event("raid", "create", "failure", params=log_params, message=result.get("error_code", ""))
+        oplog.log_event("raid", "create", "failure", params=log_params, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("raid", "create", "success", params={**log_params, "array": result["name"]})
 
@@ -311,7 +336,7 @@ def api_raid_create():
             warnings.extend(fmt.get("warnings", []))
             oplog.log_event("disks", "format", "success", params={"device": result["path"], "filesystem": filesystem, "label": label, "mount_point": mount_point})
         else:
-            oplog.log_event("disks", "format", "failure", params={"device": result["path"], "filesystem": filesystem}, message=fmt.get("error_code", ""))
+            oplog.log_event("disks", "format", "failure", params={"device": result["path"], "filesystem": filesystem}, message=fmt.get("error_code", ""), error_context=fmt.get("error_context"))
             warnings.append({"code": "raid.format_after_create_failed", "context": {"array": result["name"], "reason": fmt.get("error_code", "")}})
 
     return jsonify({"success": True, "name": result["name"], "path": result["path"], "mount_point": mount_point, "warnings": warnings})
@@ -319,12 +344,12 @@ def api_raid_create():
 
 @app.route("/api/raid/<array_name>/detach", methods=["POST"])
 def api_raid_detach(array_name):
-    data = request.get_json(force=True, silent=True) or {}
-    device = (data.get("device") or "").strip()
+    data = _json_body()
+    device = _field(data, "device")
 
     result = raid_mutate.detach_member(array_name, device)
     if not result["success"]:
-        oplog.log_event("raid", "detach", "failure", params={"array": array_name, "device": device}, message=result.get("error_code", ""))
+        oplog.log_event("raid", "detach", "failure", params={"array": array_name, "device": device}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("raid", "detach", "success", params={"array": array_name, "device": device})
     return jsonify({"success": True, "warnings": result.get("warnings", [])})
@@ -332,12 +357,12 @@ def api_raid_detach(array_name):
 
 @app.route("/api/raid/<array_name>/add", methods=["POST"])
 def api_raid_add(array_name):
-    data = request.get_json(force=True, silent=True) or {}
-    device = (data.get("device") or "").strip()
+    data = _json_body()
+    device = _field(data, "device")
 
     result = raid_mutate.add_member(array_name, device)
     if not result["success"]:
-        oplog.log_event("raid", "add_member", "failure", params={"array": array_name, "device": device}, message=result.get("error_code", ""))
+        oplog.log_event("raid", "add_member", "failure", params={"array": array_name, "device": device}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("raid", "add_member", "success", params={"array": array_name, "device": device})
     return jsonify({"success": True})
@@ -345,7 +370,7 @@ def api_raid_add(array_name):
 
 @app.route("/api/raid/<array_name>/delete", methods=["POST"])
 def api_raid_delete(array_name):
-    data = request.get_json(force=True, silent=True) or {}
+    data = _json_body()
     delete_blocking_shares = bool(data.get("delete_blocking_shares", False))
     device = f"/dev/{array_name}"
 
@@ -388,12 +413,12 @@ def api_raid_delete(array_name):
                 for w in del_result.get("warnings", []):
                     delete_warnings.append(w)
             else:
-                oplog.log_event("shares", "delete", "failure", params={"name": share_name, "reason": "raid_delete"}, message=del_result.get("error_code", ""))
+                oplog.log_event("shares", "delete", "failure", params={"name": share_name, "reason": "raid_delete"}, message=del_result.get("error_code", ""), error_context=del_result.get("error_context"))
 
     if mount_point:
         unmount_result = disk_mutate.unmount_disk(device)
         if not unmount_result["success"]:
-            oplog.log_event("raid", "delete", "failure", params={"array": array_name}, message=unmount_result.get("error_code", ""))
+            oplog.log_event("raid", "delete", "failure", params={"array": array_name}, message=unmount_result.get("error_code", ""), error_context=unmount_result.get("error_context"))
             return jsonify({
                 "success": False,
                 "error_code": unmount_result["error_code"],
@@ -402,7 +427,7 @@ def api_raid_delete(array_name):
 
     result = raid_mutate.delete_raid_array(array_name)
     if not result["success"]:
-        oplog.log_event("raid", "delete", "failure", params={"array": array_name}, message=result.get("error_code", ""))
+        oplog.log_event("raid", "delete", "failure", params={"array": array_name}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
 
     for w in result.get("warnings", []):
@@ -414,6 +439,27 @@ def api_raid_delete(array_name):
     return jsonify({"success": True, "deleted_shares": deleted_shares, "warnings": delete_warnings})
 
 
+@app.route("/api/backup/download")
+def api_backup_download():
+    """Configuration backup as a .tar.gz download. Built in memory and
+    never written to the server's disk. Contains secrets - see
+    config_backup's docstring."""
+    try:
+        data = config_backup.create_archive()
+    except Exception as exc:  # a half-readable system must not 500 with a stack trace
+        oplog.log_event("backup", "create", "failure", params={}, message="system.io_failed", error_context={"detail": str(exc)})
+        return jsonify({"success": False, "error_code": "system.io_failed", "error_context": {"detail": str(exc)}}), 500
+    oplog.log_event("backup", "create", "success", params={"size_kib": max(1, len(data) // 1024)})
+    return Response(
+        data,
+        mimetype="application/gzip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{config_backup.suggested_filename()}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @app.route("/api/layout/<section>")
 def api_layout_get(section):
     return jsonify({"order": layout.get_order(section)})
@@ -421,7 +467,7 @@ def api_layout_get(section):
 
 @app.route("/api/layout/<section>", methods=["POST"])
 def api_layout_set(section):
-    data = request.get_json(force=True, silent=True) or {}
+    data = _json_body()
     order = data.get("order")
     if not isinstance(order, list):
         return jsonify({"success": False, "error_code": "layout.invalid_order", "error_context": {}}), 400
@@ -476,15 +522,15 @@ def api_raid_smart(array_name):
 
 @app.route("/api/disks/<name>/format", methods=["POST"])
 def api_disk_format(name):
-    data = request.get_json(force=True, silent=True) or {}
-    filesystem = (data.get("filesystem") or "").strip()
-    label = (data.get("label") or "").strip()
+    data = _json_body()
+    filesystem = _field(data, "filesystem")
+    label = _field(data, "label")
     auto_mount = data.get("auto_mount", True)
     device = f"/dev/{name}"
 
     result = disk_mutate.format_disk(device, filesystem, label=label, auto_mount=auto_mount)
     if not result["success"]:
-        oplog.log_event("disks", "format", "failure", params={"device": device, "filesystem": filesystem}, message=result.get("error_code", ""))
+        oplog.log_event("disks", "format", "failure", params={"device": device, "filesystem": filesystem}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event(
         "disks", "format", "success",
@@ -498,7 +544,7 @@ def api_disk_wipe(name):
     device = f"/dev/{name}"
     result = disk_mutate.wipe_disk(device)
     if not result["success"]:
-        oplog.log_event("disks", "wipe", "failure", params={"device": device}, message=result.get("error_code", ""))
+        oplog.log_event("disks", "wipe", "failure", params={"device": device}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("disks", "wipe", "success", params={"device": device})
     return jsonify({"success": True})
@@ -506,12 +552,12 @@ def api_disk_wipe(name):
 
 @app.route("/api/disks/<name>/mount", methods=["POST"])
 def api_disk_mount(name):
-    data = request.get_json(force=True, silent=True) or {}
-    label = (data.get("label") or "").strip()
+    data = _json_body()
+    label = _field(data, "label")
     device = f"/dev/{name}"
     result = disk_mutate.mount_disk(device, label=label)
     if not result["success"]:
-        oplog.log_event("disks", "mount", "failure", params={"device": device}, message=result.get("error_code", ""))
+        oplog.log_event("disks", "mount", "failure", params={"device": device}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("disks", "mount", "success", params={"device": device, "mount_point": result["mount_point"]})
     return jsonify({"success": True, "mount_point": result["mount_point"]})
@@ -533,7 +579,7 @@ def _shares_blocking_unmount(mount_point: str) -> list[str]:
 @app.route("/api/disks/<name>/unmount", methods=["POST"])
 def api_disk_unmount(name):
     device = f"/dev/{name}"
-    data = request.get_json(force=True, silent=True) or {}
+    data = _json_body()
     delete_blocking_shares = bool(data.get("delete_blocking_shares", False))
 
     # Check for shares depending on this mount point BEFORE unmounting -
@@ -579,11 +625,11 @@ def api_disk_unmount(name):
                     for w in del_result.get("warnings", []):
                         unmount_warnings.append(w)
                 else:
-                    oplog.log_event("shares", "delete", "failure", params={"name": share_name, "reason": "disk_unmount"}, message=del_result.get("error_code", ""))
+                    oplog.log_event("shares", "delete", "failure", params={"name": share_name, "reason": "disk_unmount"}, message=del_result.get("error_code", ""), error_context=del_result.get("error_context"))
 
     result = disk_mutate.unmount_disk(device)
     if not result["success"]:
-        oplog.log_event("disks", "unmount", "failure", params={"device": device}, message=result.get("error_code", ""))
+        oplog.log_event("disks", "unmount", "failure", params={"device": device}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({
             "success": False,
             "error_code": result["error_code"],
@@ -612,7 +658,7 @@ def api_update_check():
 def api_update_apply():
     result = update_manager.apply_update()
     if not result.get("success"):
-        oplog.log_event("update", "apply", "failure", params={}, message=result.get("error_code", ""))
+        oplog.log_event("update", "apply", "failure", params={}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify(result), 400
     oplog.log_event("update", "apply", "success", params={"version": result.get("version") or "?"})
     return jsonify(result)
@@ -627,7 +673,7 @@ def api_system_update_check():
 def api_system_update_apply():
     result = system_update.apply_updates()
     if not result.get("success"):
-        oplog.log_event("system_update", "apply", "failure", params={}, message=result.get("error_code", ""))
+        oplog.log_event("system_update", "apply", "failure", params={}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify(result), 400
     oplog.log_event("system_update", "apply", "success", params={})
     return jsonify(result)
@@ -679,12 +725,12 @@ def api_groups():
 
 @app.route("/api/groups/create", methods=["POST"])
 def api_groups_create():
-    data = request.get_json(force=True, silent=True) or {}
-    name = (data.get("name") or "").strip()
+    data = _json_body()
+    name = _field(data, "name")
 
     result = users.create_group(name)
     if not result["success"]:
-        oplog.log_event("groups", "create", "failure", params={"name": name}, message=result.get("error_code", ""))
+        oplog.log_event("groups", "create", "failure", params={"name": name}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("groups", "create", "success", params={"name": name})
     return jsonify({"success": True})
@@ -704,7 +750,7 @@ def api_groups_delete(name):
 
     result = users.delete_group(name)
     if not result["success"]:
-        oplog.log_event("groups", "delete", "failure", params={"name": name}, message=result.get("error_code", ""))
+        oplog.log_event("groups", "delete", "failure", params={"name": name}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     smb_shares.remove_group_from_all_shares(name)
     oplog.log_event("groups", "delete", "success", params={"name": name})
@@ -725,7 +771,7 @@ def api_groups_set_members(name):
     if name not in existing:
         return jsonify({"success": False, "error_code": "users.group_not_found", "error_context": {"group": name}}), 404
 
-    data = request.get_json(force=True, silent=True) or {}
+    data = _json_body()
     desired = {u.strip() for u in (data.get("usernames") or []) if u.strip()}
     current = set(existing[name]["members"])
 
@@ -738,12 +784,12 @@ def api_groups_set_members(name):
     for username in sorted(desired - current):
         result = users.add_user_to_group(username, name)
         if not result["success"]:
-            oplog.log_event("groups", "update_members", "failure", params={"name": name, "username": username}, message=result.get("error_code", ""))
+            oplog.log_event("groups", "update_members", "failure", params={"name": name, "username": username}, message=result.get("error_code", ""), error_context=result.get("error_context"))
             return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     for username in sorted(current - desired):
         result = users.remove_user_from_group(username, name)
         if not result["success"]:
-            oplog.log_event("groups", "update_members", "failure", params={"name": name, "username": username}, message=result.get("error_code", ""))
+            oplog.log_event("groups", "update_members", "failure", params={"name": name, "username": username}, message=result.get("error_code", ""), error_context=result.get("error_context"))
             return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
 
     oplog.log_event(
@@ -755,8 +801,8 @@ def api_groups_set_members(name):
 
 @app.route("/api/users/create", methods=["POST"])
 def api_users_create():
-    data = request.get_json(force=True, silent=True) or {}
-    username = (data.get("username") or "").strip()
+    data = _json_body()
+    username = _field(data, "username")
     password = data.get("password") or ""
     groups = [g.strip() for g in (data.get("groups") or []) if g.strip()]
     if password and DEFAULT_SMB_GROUP not in groups:
@@ -764,7 +810,7 @@ def api_users_create():
 
     user_result = users.create_user(username, groups=groups, shell=None)
     if not user_result["success"]:
-        oplog.log_event("users", "create", "failure", params={"username": username}, message=user_result.get("error_code", ""))
+        oplog.log_event("users", "create", "failure", params={"username": username}, message=user_result.get("error_code", ""), error_context=user_result.get("error_context"))
         return jsonify(
             {"success": False, "step": "user", "error_code": user_result["error_code"], "error_context": user_result["error_context"]}
         ), 400
@@ -789,9 +835,9 @@ def api_users_create():
 
 @app.route("/api/users/<username>/update", methods=["POST"])
 def api_users_update(username):
-    data = request.get_json(force=True, silent=True) or {}
+    data = _json_body()
     groups = [g.strip() for g in (data.get("groups") or []) if g.strip()]
-    display_name = (data.get("display_name") or "").strip() or None
+    display_name = _field(data, "display_name") or None
     password = data.get("password") or ""  # empty = leave SMB password unchanged
 
     user_result = users.update_user(
@@ -800,7 +846,7 @@ def api_users_update(username):
         display_name=display_name,
     )
     if not user_result["success"]:
-        oplog.log_event("users", "update", "failure", params={"username": username}, message=user_result.get("error_code", ""))
+        oplog.log_event("users", "update", "failure", params={"username": username}, message=user_result.get("error_code", ""), error_context=user_result.get("error_context"))
         return jsonify(
             {"success": False, "step": "user", "error_code": user_result["error_code"], "error_context": user_result["error_context"]}
         ), 400
@@ -827,7 +873,7 @@ def api_users_update(username):
 def api_users_remove_smb(username):
     result = smb.remove_user(username)
     if not result["success"]:
-        oplog.log_event("users", "remove_smb", "failure", params={"username": username}, message=result.get("error_code", ""))
+        oplog.log_event("users", "remove_smb", "failure", params={"username": username}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("users", "remove_smb", "success", params={"username": username})
     return jsonify({"success": True})
@@ -837,7 +883,7 @@ def api_users_remove_smb(username):
 def api_users_disable(username):
     result = smb.disable_account(username)
     if not result["success"]:
-        oplog.log_event("users", "disable", "failure", params={"username": username}, message=result.get("error_code", ""))
+        oplog.log_event("users", "disable", "failure", params={"username": username}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("users", "disable", "success", params={"username": username})
     return jsonify({"success": True})
@@ -847,7 +893,7 @@ def api_users_disable(username):
 def api_users_enable(username):
     result = smb.enable_account(username)
     if not result["success"]:
-        oplog.log_event("users", "enable", "failure", params={"username": username}, message=result.get("error_code", ""))
+        oplog.log_event("users", "enable", "failure", params={"username": username}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("users", "enable", "success", params={"username": username})
     return jsonify({"success": True})
@@ -857,8 +903,14 @@ def api_users_enable(username):
 def api_users_delete(username):
     if username == ssh_keys.SYNC_ACCOUNT_USERNAME:
         return jsonify({"success": False, "error_code": "users.not_found", "error_context": {"username": username}}), 400
-    data = request.get_json(force=True, silent=True) or {}
+    data = _json_body()
     remove_home = bool(data.get("remove_home", False))
+
+    # A stale page can offer to delete an account that's already gone -
+    # answer that cleanly instead of running the cleanup below against a
+    # name that doesn't exist (and crashing on the missing home dir).
+    if not users.user_exists(username):
+        return jsonify({"success": False, "error_code": "users.not_found", "error_context": {"username": username}}), 404
 
     # Best-effort side effects, before the account itself is gone:
     # - drop SMB access (less destructive than deleting the account)
@@ -879,7 +931,7 @@ def api_users_delete(username):
 
     user_result = users.delete_user(username, remove_home=remove_home)
     if not user_result["success"]:
-        oplog.log_event("users", "delete", "failure", params={"username": username}, message=user_result.get("error_code", ""))
+        oplog.log_event("users", "delete", "failure", params={"username": username}, message=user_result.get("error_code", ""), error_context=user_result.get("error_context"))
         return jsonify(
             {"success": False, "step": "user", "error_code": user_result["error_code"], "error_context": user_result["error_context"]}
         ), 400
@@ -909,19 +961,19 @@ def api_shares_location_directories():
 
 @app.route("/api/shares/create", methods=["POST"])
 def api_shares_create():
-    data = request.get_json(force=True, silent=True) or {}
-    name = (data.get("name") or "").strip().lower()
-    comment = (data.get("comment") or "").strip()
-    base_path = (data.get("base_path") or "").strip() or None
+    data = _json_body()
+    name = _field(data, "name").lower()
+    comment = _field(data, "comment")
+    base_path = _field(data, "base_path") or None
     display_name = data.get("display_name")
     permissions = {
         u.strip(): level
-        for u, level in (data.get("permissions") or {}).items()
+        for u, level in _grants(data.get("permissions")).items()
         if u.strip() and level in ("rw", "ro")
     }
     group_grants = {
         g.strip(): level
-        for g, level in (data.get("group_grants") or {}).items()
+        for g, level in _grants(data.get("group_grants")).items()
         if g.strip() and level in ("rw", "ro")
     }
 
@@ -930,7 +982,7 @@ def api_shares_create():
         base_path=base_path, display_name=display_name,
     )
     if not result["success"]:
-        oplog.log_event("shares", "create", "failure", params={"name": name}, message=result.get("error_code", ""))
+        oplog.log_event("shares", "create", "failure", params={"name": name}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("shares", "create", "success", params={"name": name, "base_path": base_path or smb_shares.BASE_SHARE_PATH})
     return jsonify({"success": True, "share": result})
@@ -938,20 +990,20 @@ def api_shares_create():
 
 @app.route("/api/shares/<name>/update", methods=["POST"])
 def api_shares_update(name):
-    data = request.get_json(force=True, silent=True) or {}
+    data = _json_body()
     comment = data.get("comment")
     display_name = data.get("display_name")
     raw_permissions = data.get("permissions")
     permissions = None
     if raw_permissions is not None:
         permissions = {
-            u.strip(): level for u, level in raw_permissions.items() if u.strip() and level in ("rw", "ro")
+            u.strip(): level for u, level in _grants(raw_permissions).items() if u.strip() and level in ("rw", "ro")
         }
     raw_group_grants = data.get("group_grants")
     group_grants = None
     if raw_group_grants is not None:
         group_grants = {
-            g.strip(): level for g, level in raw_group_grants.items() if g.strip() and level in ("rw", "ro")
+            g.strip(): level for g, level in _grants(raw_group_grants).items() if g.strip() and level in ("rw", "ro")
         }
 
     result = smb_shares.update_share(
@@ -962,7 +1014,7 @@ def api_shares_update(name):
         display_name=display_name,
     )
     if not result["success"]:
-        oplog.log_event("shares", "update", "failure", params={"name": name}, message=result.get("error_code", ""))
+        oplog.log_event("shares", "update", "failure", params={"name": name}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("shares", "update", "success", params={"name": name})
     return jsonify({"success": True, "share": result})
@@ -970,12 +1022,12 @@ def api_shares_update(name):
 
 @app.route("/api/shares/<name>/delete", methods=["POST"])
 def api_shares_delete(name):
-    data = request.get_json(force=True, silent=True) or {}
+    data = _json_body()
     delete_files = bool(data.get("delete_files", False))
 
     result = smb_shares.delete_share(name, delete_files=delete_files)
     if not result["success"]:
-        oplog.log_event("shares", "delete", "failure", params={"name": name}, message=result.get("error_code", ""))
+        oplog.log_event("shares", "delete", "failure", params={"name": name}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("shares", "delete", "success", params={"name": name})
     return jsonify({"success": True, "share": result})
@@ -1006,7 +1058,7 @@ def api_ssh_keys_generate(username):
         return rejected
     result = ssh_keys.generate_key(username)
     if not result["success"]:
-        oplog.log_event("certs", "generate", "failure", params={"username": username}, message=result.get("error_code", ""))
+        oplog.log_event("certs", "generate", "failure", params={"username": username}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("certs", "generate", "success", params={"username": username})
     return jsonify({"success": True, "public_key": result["public_key"]})
@@ -1017,16 +1069,16 @@ def api_ssh_keys_deploy(username):
     rejected = _reject_non_sync_account(username)
     if rejected:
         return rejected
-    data = request.get_json(force=True, silent=True) or {}
-    remote_host = (data.get("remote_host") or "").strip()
-    remote_user = (data.get("remote_user") or "").strip()
+    data = _json_body()
+    remote_host = _field(data, "remote_host")
+    remote_user = _field(data, "remote_user")
     remote_password = data.get("remote_password") or ""
-    display_name = (data.get("display_name") or "").strip() or None
+    display_name = _field(data, "display_name") or None
 
     result = ssh_keys.deploy_key_to_remote(username, remote_host, remote_user, remote_password, display_name)
     target = display_name or remote_host
     if not result["success"]:
-        oplog.log_event("certs", "deploy", "failure", params={"username": username, "target": target}, message=result.get("error_code", ""))
+        oplog.log_event("certs", "deploy", "failure", params={"username": username, "target": target}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("certs", "deploy", "success", params={"username": username, "target": target})
     return jsonify({"success": True})
@@ -1039,7 +1091,7 @@ def api_ssh_keys_delete(username):
         return rejected
     result = ssh_keys.delete_key(username)
     if not result["success"]:
-        oplog.log_event("certs", "delete", "failure", params={"username": username}, message=result.get("error_code", ""))
+        oplog.log_event("certs", "delete", "failure", params={"username": username}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("certs", "delete", "success", params={"username": username})
     return jsonify({"success": True})
@@ -1050,14 +1102,14 @@ def api_ssh_keys_remove_deployment(username):
     rejected = _reject_non_sync_account(username)
     if rejected:
         return rejected
-    data = request.get_json(force=True, silent=True) or {}
-    remote_host = (data.get("remote_host") or "").strip()
-    remote_user = (data.get("remote_user") or "").strip()
+    data = _json_body()
+    remote_host = _field(data, "remote_host")
+    remote_user = _field(data, "remote_user")
     remote_password = data.get("remote_password") or ""
 
     result = ssh_keys.remove_deployment(username, remote_host, remote_user, remote_password)
     if not result["success"]:
-        oplog.log_event("certs", "remove_deployment", "failure", params={"username": username, "target": remote_host}, message=result.get("error_code", ""))
+        oplog.log_event("certs", "remove_deployment", "failure", params={"username": username, "target": remote_host}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("certs", "remove_deployment", "success", params={"username": username, "target": remote_host})
     return jsonify({"success": True})
@@ -1078,15 +1130,15 @@ def api_network():
 
 @app.route("/api/network/<iface>/apply", methods=["POST"])
 def api_network_apply(iface):
-    data = request.get_json(force=True, silent=True) or {}
-    ip = (data.get("ip") or "").strip()
+    data = _json_body()
+    ip = _field(data, "ip")
     prefixlen = data.get("prefixlen")
-    gateway = (data.get("gateway") or "").strip()
+    gateway = _field(data, "gateway")
     dns = data.get("dns") or []
 
     result = network_mutate.request_ip_change(iface, ip, prefixlen, gateway, dns)
     if not result["success"]:
-        oplog.log_event("network", "apply", "failure", params={"interface": iface}, message=result.get("error_code", ""))
+        oplog.log_event("network", "apply", "failure", params={"interface": iface}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
 
     oplog.log_event("network", "apply", "success", params={"interface": iface, "ip": ip})
@@ -1095,12 +1147,12 @@ def api_network_apply(iface):
 
 @app.route("/api/network/confirm", methods=["POST"])
 def api_network_confirm():
-    data = request.get_json(force=True, silent=True) or {}
-    token = (data.get("token") or "").strip()
+    data = _json_body()
+    token = _field(data, "token")
 
     result = network_mutate.confirm_change(token)
     if not result["success"]:
-        oplog.log_event("network", "confirm", "failure", params={}, message=result.get("error_code", ""))
+        oplog.log_event("network", "confirm", "failure", params={}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
 
     oplog.log_event("network", "confirm", "success", params={"interface": result.get("interface", "")})
@@ -1109,10 +1161,10 @@ def api_network_confirm():
 
 @app.route("/api/network/hostname", methods=["POST"])
 def api_network_set_hostname():
-    data = request.get_json(force=True, silent=True) or {}
-    result = network_mutate.set_hostname(data.get("hostname", ""))
+    data = _json_body()
+    result = network_mutate.set_hostname(_field(data, "hostname"))
     if not result["success"]:
-        oplog.log_event("network", "set_hostname", "failure", params={}, message=result.get("error_code", ""))
+        oplog.log_event("network", "set_hostname", "failure", params={}, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("network", "set_hostname", "success", params={"hostname": result["hostname"]})
     return jsonify({"success": True, "hostname": result["hostname"], "warnings": result.get("warnings", [])})
@@ -1142,7 +1194,7 @@ def api_log_clear():
 
 @app.route("/api/log/settings", methods=["POST"])
 def api_log_settings():
-    data = request.get_json(force=True, silent=True) or {}
+    data = _json_body()
     max_entries = data.get("max_entries")
     try:
         max_entries = int(max_entries)
@@ -1180,9 +1232,10 @@ def handle_unexpected_error(exc):
 
 
 def main():
-    # Binds to all interfaces so it's reachable on the LAN - this is a
-    # read-only dashboard with no authentication yet, so only run it on
-    # a trusted network. See README.md before exposing it more widely.
+    # Dev/manual run only (production goes through gunicorn behind nginx,
+    # see nas-monitor.service). Binds to all interfaces so it's reachable
+    # on the LAN - login is app-level (auth.py), but this path has no TLS,
+    # so only run it on a trusted network.
     app.run(host="0.0.0.0", port=8420)
 
 

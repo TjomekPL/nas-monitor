@@ -29,6 +29,11 @@ except ImportError:  # pragma: no cover - exercised only when the
     psutil = None
 
 
+def _is_container_interface(name: str) -> bool:
+    from nas_monitor import network  # local import: keep this module importable on its own
+    return network.is_container_interface(name)
+
+
 def _human_rate(bytes_per_sec: float) -> dict[str, Any]:
     """IEC binary units, matching monitor.py's _human_size - MiB/s not
     the decimal MB/s some tools use."""
@@ -54,9 +59,11 @@ def get_live_stats(sample_ms: int = 200) -> dict[str, Any]:
     try:
         disk_before = psutil.disk_io_counters()
         net_before = psutil.net_io_counters()
+        nic_before = psutil.net_io_counters(pernic=True) or {}
         cpu_percent = psutil.cpu_percent(interval=sample_ms / 1000)
         disk_after = psutil.disk_io_counters()
         net_after = psutil.net_io_counters()
+        nic_after = psutil.net_io_counters(pernic=True) or {}
         mem = psutil.virtual_memory()
     except Exception:
         return {"available": False, "error_code": "statusbar.read_failed"}
@@ -70,8 +77,26 @@ def get_live_stats(sample_ms: int = 200) -> dict[str, Any]:
     up_rate = (net_after.bytes_sent - net_before.bytes_sent) / elapsed
     down_rate = (net_after.bytes_recv - net_before.bytes_recv) / elapsed
 
+    # Per-interface rates for the Summary tab's Network cards (real
+    # interface names, loopback excluded). Raw bytes/s alongside the
+    # human form so the client can chart without re-parsing units.
+    interfaces: dict[str, Any] = {}
+    for nic, after in nic_after.items():
+        before = nic_before.get(nic)
+        if before is None or nic == "lo" or _is_container_interface(nic):
+            continue
+        nic_up = max((after.bytes_sent - before.bytes_sent) / elapsed, 0)
+        nic_down = max((after.bytes_recv - before.bytes_recv) / elapsed, 0)
+        interfaces[nic] = {
+            "up": _human_rate(nic_up),
+            "down": _human_rate(nic_down),
+            "up_bps": round(nic_up),
+            "down_bps": round(nic_down),
+        }
+
     return {
         "available": True,
+        "net_interfaces": interfaces,
         "cpu_percent": round(cpu_percent, 1),
         "mem_percent": round(mem.percent, 1),
         "mem_used_gib": round(mem.used / (1024 ** 3), 1),

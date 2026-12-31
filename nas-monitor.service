@@ -1,11 +1,13 @@
 [Unit]
-Description=NAS monitor - read-only disk/RAID health dashboard
+Description=NAS monitor - disk/RAID/share management dashboard
 After=network.target
 
 [Service]
 Type=simple
-# smartctl needs root to query raw ATA/NVMe devices directly - this service
-# is read-only (no array/share/user mutation), but it does run as root.
+# Runs as root on purpose: it manages arrays (mdadm), filesystems, mounts,
+# /etc/fstab, Samba, system users and the network - none of that works
+# unprivileged. The hardening block below therefore only removes what it
+# provably never needs; it is NOT a sandbox.
 User=root
 WorkingDirectory=/opt/nas-monitor
 Environment=PATH=/opt/nas-monitor/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -31,6 +33,27 @@ Environment=PATH=/opt/nas-monitor/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/s
 ExecStart=/opt/nas-monitor/venv/bin/gunicorn -w 2 --timeout 300 -b __BIND_ADDR__:8420 nas_monitor.app:app
 Restart=on-failure
 RestartSec=5
+
+# ---- Hardening (conservative on purpose) --------------------------------
+# Deliberately NOT used, because each one breaks a real feature:
+#   ProtectSystem / ReadWritePaths  - the app edits /etc (fstab, mdadm.conf,
+#                                     smb.conf include), /srv, /opt, /var.
+#   ProtectKernelTunables           - mdadm drives arrays through /sys and /proc.
+#   ProtectKernelModules / CAP_SYS_MODULE - mdadm may need to load md modules.
+#   PrivateTmp, ProtectControlGroups, ProtectHome - all create a private mount
+#                                     namespace; mounting disks must stay in
+#                                     the host's namespace. ~/.ssh is also
+#                                     written for the SSH-certificates tab.
+#   MemoryDenyWriteExecute          - can break Python extensions.
+# Check the result with: systemd-analyze security nas-monitor
+NoNewPrivileges=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+ProtectClock=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=~CAP_SYS_TIME CAP_SYS_BOOT CAP_SYS_PACCT CAP_BPF CAP_PERFMON CAP_SYSLOG CAP_WAKE_ALARM CAP_SYS_TTY_CONFIG CAP_LINUX_IMMUTABLE CAP_MAC_ADMIN CAP_MAC_OVERRIDE
 
 [Install]
 WantedBy=multi-user.target

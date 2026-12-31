@@ -73,7 +73,7 @@ się do kontenera bez takiego dostępu.
 **Sieć**
 - Wykrywanie: hostname, backend zarządzający siecią, adresy/maski/bramy/DNS/
   MAC per interfejs, typ karty (WiFi/USB/wbudowana).
-- Zmiana ustawień IP/bramy/DNS (NetworkManager) z automatycznym cofnięciem
+- Zmiana ustawień IP/bramy/DNS (NetworkManager lub ifupdown) z automatycznym cofnięciem
   po 30s, jeśli zmiana nie zostanie potwierdzona - zabezpieczenie przed
   odcięciem się od własnego dashboardu.
 
@@ -82,8 +82,26 @@ się do kontenera bez takiego dostępu.
   potem `install.sh` w tle) - jeden przycisk w panelu konta.
 - Aktualizacje systemowe (apt) - sprawdzanie i instalowanie (`apt-get
   upgrade`, nigdy `dist-upgrade` - nic nie usuwa) z osobnego przycisku obok,
-  status widoczny też w pasku stanu. Sprawdzanie na stałym interwale (30
-  min), nie przy każdym otwarciu panelu.
+  status widoczny też w pasku stanu. Sprawdzanie na stałym interwale (6 godz.)
+  oraz od razu po otwarciu okna konta.
+
+**Kopia zapasowa konfiguracji** - przycisk w panelu konta pobiera jeden plik
+`.tar.gz` z całą konfiguracją, której nie ma na dyskach z danymi: stan panelu
+(konto admina, certyfikat TLS, log, układ kart), Samba (udziały i hasła SMB),
+konta i grupy, klucze SSH konta synchronizacji. Plik zawiera sekrety - trzymaj
+go jak hasło. Odtwarzanie na świeżo zainstalowanym systemie (najpierw
+`sudo ./install.sh`, potem):
+
+```bash
+sudo /opt/nas-monitor/venv/bin/python -m nas_monitor.config_backup restore plik.tar.gz          # tylko plan
+sudo /opt/nas-monitor/venv/bin/python -m nas_monitor.config_backup restore plik.tar.gz --apply  # wykonaj
+sudo systemctl reload smbd && sudo systemctl restart nas-monitor
+```
+
+Bez `--apply` nic się nie zmienia - komenda tylko wypisuje plan. Macierze nie
+są częścią kopii (mdadm składa je sam z metadanych na dyskach), a `/etc/fstab`
+dostaje tylko brakujące wpisy `/srv/...`. Tę samą kopię da się zrobić z
+wiersza poleceń: `sudo ... -m nas_monitor.config_backup create plik.tar.gz`.
 
 **Log operacji** - każda mutująca operacja (dyski, RAID, użytkownicy,
 udziały, klucze SSH, sieć) zapisana z czasem, statusem i szczegółem,
@@ -127,6 +145,19 @@ wejściu - to oczekiwane, certyfikat jest self-signed). Jeśli konfiguracja
 HTTPS się nie powiedzie z jakiegoś powodu, instalator automatycznie zostaje
 przy zwykłym `http://<adres-hosta>:8420` zamiast przerywać całą instalację.
 
+## Odinstalowanie
+
+```bash
+sudo /opt/nas-monitor/uninstall.sh
+```
+
+Usuwa usługę, `/opt/nas-monitor`, konfigurację nginx i fail2ban oraz logi.
+Pyta osobno (domyślnie **nie**) o `/etc/nas-monitor` (konto admina,
+certyfikat, log operacji) i, osobno dla warstwy WWW oraz dla dysków/udziałów,
+o pakiety. **Nie rusza** macierzy, dysków, danych, udziałów Samby, kont,
+grup ani `/etc/fstab`. `--yes` = bez pytań, z zachowaniem konfiguracji i
+pakietów.
+
 ## Instalacja ręczna (bez install.sh)
 
 ```bash
@@ -149,9 +180,16 @@ cd /opt/nas-monitor
 
 ## Bezpieczeństwo
 
-- Usługa działa jako **root** - to konieczne, żeby `smartctl`/`mdadm` mogły
-  odpytywać i zmieniać stan dysków bezpośrednio (ATA/NVMe passthrough i
-  operacje blokowe wymagają uprawnień roota).
+- Usługa działa jako **root** - to konieczne, żeby `smartctl`/`mdadm`,
+  `mount`, `useradd`, `smbpasswd` czy `nmcli` mogły zmieniać stan systemu.
+  Jednostka systemd ma włączone ograniczenia, które niczego nie psują
+  (`NoNewPrivileges`, `RestrictSUIDSGID`, odebrane uprawnienia typu zmiana
+  zegara/reboot, ograniczone rodziny gniazd). To utwardzenie, nie sandbox;
+  celowo bez `ProtectSystem`/`PrivateTmp` itp. - zepsułyby zapis do `/etc`,
+  mdadm i montowanie (powody w komentarzu w `nas-monitor.service`). Wynik:
+  `systemd-analyze security nas-monitor`.
+- Ochrona przed CSRF: żądania zmieniające stan są odrzucane, gdy `Origin`/
+  `Referer`/`Sec-Fetch-Site` wskazują inną witrynę.
 - Logowanie na poziomie aplikacji (`nas_monitor/auth.py`) - osobne konto
   administratora, niezależne od kont systemowych/SSH. Hasło hashowane
   (PBKDF2), blokada po zbyt wielu nieudanych próbach, konfigurowalny czas
@@ -206,7 +244,9 @@ nas_monitor/
   smb_shares.py       - backend SMB: udziały (CRUD pod /srv, testparm+rollback, ACL grupowe)
   ssh_keys.py          - klucze SSH: generowanie + wysyłanie na zdalne urządzenie
   network.py             - wykrywanie sieci (odczyt)
-  network_mutate.py        - mutacja sieci: walidacja, nmcli, snapshot+auto-cofnięcie 30s
+  network_mutate.py        - mutacja sieci: walidacja, snapshot+auto-cofnięcie 30s (NetworkManager lub ifupdown)
+  ifupdown.py                - odczyt i przepisywanie stanzy interfejsu w /etc/network/interfaces
+  config_backup.py            - kopia zapasowa konfiguracji + odtwarzanie (CLI)
   system_stats.py            - bieżące obciążenie CPU/RAM/dysk/sieć (pasek stanu)
   oplog.py                - log operacji
   auth.py                   - konto administratora (poziom aplikacji): hasło, sesje
@@ -226,6 +266,7 @@ nas_monitor/
       pl.js, en.js         - słowniki tłumaczeń
 tests/                  - pełne testy jednostkowe dla każdego modułu powyżej
 nas-monitor.service     - jednostka systemd (uruchamia przez gunicorn)
+install.sh / uninstall.sh / reset-admin-password.sh
 ```
 
 **Ważne rozróżnienie w `users.py`/`smb.py`**: konto systemowe (Linux, z

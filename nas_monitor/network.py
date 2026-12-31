@@ -85,7 +85,7 @@ def detect_backend() -> str:
                 # `networkctl list` columns: IDX LINK TYPE OPERATIONAL SETUP
                 if len(cols) < 5:
                     continue
-                link, link_type, setup = cols[1], cols[2], cols[4]
+                link_type, setup = cols[2], cols[4]
                 if link_type == "loopback":
                     continue
                 if setup == "configured":
@@ -159,17 +159,43 @@ def _interface_dns_servers(name: str) -> list[str]:
     installed - same graceful-empty pattern as everything else here."""
     nmcli_path = system_tools.find_binary("nmcli")
     if nmcli_path is None:
-        return []
+        return _ifupdown_dns_fallback(name)
     code, out, _ = system_tools.run([nmcli_path, "-t", "-f", "IP4.DNS", "device", "show", name])
     if code != 0:
-        return []
+        return _ifupdown_dns_fallback(name)
     servers = []
     for line in out.splitlines():
         if line.startswith("IP4.DNS"):
             _, _, value = line.partition(":")
             if value:
                 servers.append(value)
-    return servers
+    return servers or _ifupdown_dns_fallback(name)
+
+
+def _ifupdown_dns_fallback(name: str) -> list[str]:
+    """Without NetworkManager managing this interface: the DNS servers its
+    /etc/network/interfaces stanza declares (dns-nameservers). Empty when
+    it declares none - on a DHCP-configured interface the real ones come
+    from the lease and aren't per-interface readable here."""
+    try:
+        from nas_monitor import ifupdown
+        return ifupdown.dns_servers(name)
+    except Exception:
+        return []
+
+
+# Interfaces created by container/VM runtimes (Docker, Podman/CNI,
+# Kubernetes, LXC/LXD, libvirt). They come and go with every container,
+# can't be configured here and would only drown out the real NICs.
+# VPN tunnels (tailscale, wg) are deliberately NOT in this list.
+_CONTAINER_IFACE_PREFIXES = (
+    "docker", "veth", "br-", "virbr", "vnet", "cni", "flannel", "cali",
+    "cilium", "lxc", "lxd", "podman", "kube", "weave",
+)
+
+
+def is_container_interface(name: str) -> bool:
+    return (name or "").startswith(_CONTAINER_IFACE_PREFIXES)
 
 
 def list_interfaces() -> dict[str, Any]:
@@ -197,6 +223,8 @@ def list_interfaces() -> dict[str, Any]:
     for iface in raw_interfaces:
         name = iface.get("ifname", "")
         if name == "lo" or "LOOPBACK" in (iface.get("flags") or []):
+            continue
+        if is_container_interface(name):
             continue
 
         ipv4_addrs = []

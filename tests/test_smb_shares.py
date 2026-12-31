@@ -82,7 +82,7 @@ class TestManagedFileRoundTrip(unittest.TestCase):
                 "path": "/srv/dane",
                 "comment": "Wspólne",
                 "access_group": "dane_access",
-                "permissions": {"tomek": "rw", "wieslaw": "ro"},
+                "permissions": {"anna": "rw", "jan": "ro"},
             },
             {
                 "name": "backup",
@@ -97,13 +97,13 @@ class TestManagedFileRoundTrip(unittest.TestCase):
             fh.write(content)
 
         with mock.patch("nas_monitor.smb_shares.grp.getgrnam") as mock_getgrnam:
-            mock_getgrnam.return_value = mock.Mock(gr_mem=["tomek", "wieslaw"])
+            mock_getgrnam.return_value = mock.Mock(gr_mem=["anna", "jan"])
             parsed = smb_shares._read_managed_shares(self.managed_path)
 
         by_name = {s["name"]: s for s in parsed}
         self.assertEqual(by_name["dane"]["path"], "/srv/dane")
         self.assertEqual(by_name["dane"]["comment"], "Wspólne")
-        self.assertEqual(by_name["dane"]["permissions"], {"tomek": "rw", "wieslaw": "ro"})
+        self.assertEqual(by_name["dane"]["permissions"], {"anna": "rw", "jan": "ro"})
         self.assertEqual(by_name["dane"]["access_group"], "dane_access")
         self.assertEqual(by_name["backup"]["permissions"], {})
         self.assertIsNone(by_name["backup"]["access_group"])
@@ -116,13 +116,13 @@ class TestManagedFileRoundTrip(unittest.TestCase):
                     "path": "/srv/dane",
                     "comment": "",
                     "access_group": "dane_access",
-                    "permissions": {"tomek": "rw", "wieslaw": "ro"},
+                    "permissions": {"anna": "rw", "jan": "ro"},
                 }
             ]
         )
         self.assertIn("read only = no", content)
-        self.assertIn("read list = wieslaw", content)
-        self.assertNotIn("read list = tomek", content)
+        self.assertIn("read list = jan", content)
+        self.assertNotIn("read list = anna", content)
         # '+group' (not '@group') to skip the NIS-netgroup-first lookup
         # that caused a real NT_STATUS_NO_SUCH_GROUP failure in production
         # even though the group genuinely existed. force group takes a
@@ -138,7 +138,7 @@ class TestManagedFileRoundTrip(unittest.TestCase):
                     "path": "/srv/dane",
                     "comment": "",
                     "access_group": "dane_access",
-                    "permissions": {"tomek": "rw"},
+                    "permissions": {"anna": "rw"},
                 }
             ]
         )
@@ -340,17 +340,17 @@ class TestValidateAndApply(unittest.TestCase):
 class TestMissingSmbPasswordWarning(unittest.TestCase):
     @mock.patch("nas_monitor.smb_shares.smb_mod.list_samba_users")
     def test_warns_about_users_without_smb_password(self, mock_list):
-        mock_list.return_value = {"available": True, "usernames": ["wieslaw"], "error": None}
-        warning = smb_shares._missing_smb_password_warning(["tomek", "wieslaw"])
+        mock_list.return_value = {"available": True, "usernames": ["jan"], "error": None}
+        warning = smb_shares._missing_smb_password_warning(["anna", "jan"])
         self.assertIsNotNone(warning)
         self.assertEqual(warning["code"], "shares.missing_smb_password")
-        self.assertIn("tomek", warning["context"]["usernames"])
-        self.assertNotIn("wieslaw", warning["context"]["usernames"])
+        self.assertIn("anna", warning["context"]["usernames"])
+        self.assertNotIn("jan", warning["context"]["usernames"])
 
     @mock.patch("nas_monitor.smb_shares.smb_mod.list_samba_users")
     def test_no_warning_when_everyone_has_a_password(self, mock_list):
-        mock_list.return_value = {"available": True, "usernames": ["tomek", "wieslaw"], "error": None}
-        self.assertIsNone(smb_shares._missing_smb_password_warning(["tomek", "wieslaw"]))
+        mock_list.return_value = {"available": True, "usernames": ["anna", "jan"], "error": None}
+        self.assertIsNone(smb_shares._missing_smb_password_warning(["anna", "jan"]))
 
     def test_no_warning_for_empty_user_list(self):
         self.assertIsNone(smb_shares._missing_smb_password_warning([]))
@@ -358,7 +358,7 @@ class TestMissingSmbPasswordWarning(unittest.TestCase):
     @mock.patch("nas_monitor.smb_shares.smb_mod.list_samba_users")
     def test_no_crash_when_samba_unavailable(self, mock_list):
         mock_list.return_value = {"available": False, "usernames": [], "error": "pdbedit not installed"}
-        self.assertIsNone(smb_shares._missing_smb_password_warning(["tomek"]))
+        self.assertIsNone(smb_shares._missing_smb_password_warning(["anna"]))
 
 
 @mock.patch("nas_monitor.smb_shares.smb_mod.list_samba_users", return_value={"available": False, "usernames": [], "error": None})
@@ -379,12 +379,12 @@ class TestCreateShareWithPermissions(unittest.TestCase):
     @mock.patch("nas_monitor.smb_shares.users_mod.add_user_to_group", return_value={"success": True, "error": None})
     def test_adds_every_permission_holder_to_the_access_group(self, mock_add, mock_dir, mock_apply, mock_smb):
         result = smb_shares.create_share(
-            "dane", permissions={"tomek": "rw", "wacek": "ro"}, base_path=TEST_LOCATION["path"], managed_conf_path=self.managed
+            "dane", permissions={"anna": "rw", "jan": "ro"}, base_path=TEST_LOCATION["path"], managed_conf_path=self.managed
         )
         self.assertTrue(result["success"])
         self.assertEqual(mock_add.call_count, 2)
-        mock_add.assert_any_call("tomek", "dane_access")
-        mock_add.assert_any_call("wacek", "dane_access")
+        mock_add.assert_any_call("anna", "dane_access")
+        mock_add.assert_any_call("jan", "dane_access")
         mock_dir.assert_called_once_with(smb_shares.share_path("dane", TEST_LOCATION["path"]), "dane_access")
 
     @mock.patch("nas_monitor.smb_shares._prepare_share_directory", return_value={"success": True})
@@ -400,10 +400,10 @@ class TestCreateShareWithPermissions(unittest.TestCase):
         self.assertEqual(result["error_context"]["user"], "ghost")
 
     def test_rejects_invalid_permission_level(self, mock_smb):
-        result = smb_shares.create_share("dane", permissions={"tomek": "admin"}, base_path=TEST_LOCATION["path"], managed_conf_path=self.managed)
+        result = smb_shares.create_share("dane", permissions={"anna": "admin"}, base_path=TEST_LOCATION["path"], managed_conf_path=self.managed)
         self.assertFalse(result["success"])
         self.assertEqual(result["error_code"], "shares.invalid_permission_level")
-        self.assertEqual(result["error_context"]["user"], "tomek")
+        self.assertEqual(result["error_context"]["user"], "anna")
 
 
 @mock.patch("nas_monitor.smb_shares.smb_mod.list_samba_users", return_value={"available": False, "usernames": [], "error": None})
@@ -610,7 +610,7 @@ class TestDisplayName(unittest.TestCase):
     @mock.patch("nas_monitor.smb_shares._prepare_share_directory", return_value={"success": True})
     def test_create_with_display_name_round_trips_through_render_and_read(self, mock_dir, mock_apply, mock_smb):
         result = smb_shares.create_share(
-            "dokumenty_pana_wieslawa",
+            "dokumenty_pana_jana",
             display_name="Dokumenty Pana Wiesława z II piętra",
             base_path=TEST_LOCATION["path"],
             managed_conf_path=self.managed,
@@ -620,14 +620,14 @@ class TestDisplayName(unittest.TestCase):
 
         shares = smb_shares._read_managed_shares(self.managed)
         self.assertEqual(len(shares), 1)
-        self.assertEqual(shares[0]["name"], "dokumenty_pana_wieslawa")
+        self.assertEqual(shares[0]["name"], "dokumenty_pana_jana")
         self.assertEqual(shares[0]["display_name"], "Dokumenty Pana Wiesława z II piętra")
-        self.assertEqual(shares[0]["path"], os.path.join(TEST_LOCATION["path"], "dokumenty_pana_wieslawa"))
+        self.assertEqual(shares[0]["path"], os.path.join(TEST_LOCATION["path"], "dokumenty_pana_jana"))
 
         with open(self.managed, encoding="utf-8") as f:
             content = f.read()
         self.assertIn("[Dokumenty Pana Wiesława z II piętra]", content)
-        self.assertIn(f"path = {TEST_LOCATION['path']}/dokumenty_pana_wieslawa", content)
+        self.assertIn(f"path = {TEST_LOCATION['path']}/dokumenty_pana_jana", content)
 
     @mock.patch("nas_monitor.smb_shares._validate_and_apply", side_effect=_fake_validate_and_apply)
     @mock.patch("nas_monitor.smb_shares._prepare_share_directory", return_value={"success": True})
@@ -741,7 +741,7 @@ class TestLegacyAccessGroupMigration(unittest.TestCase):
         self.tmpdir = tempfile.mkdtemp()
         self.managed = os.path.join(self.tmpdir, "shares.conf")
         content = smb_shares._render_managed_shares(
-            [{"name": "test", "path": "/srv/test", "comment": "", "access_group": "tomek", "permissions": {}}]
+            [{"name": "test", "path": "/srv/test", "comment": "", "access_group": "anna", "permissions": {}}]
         )
         with open(self.managed, "w") as fh:
             fh.write(content)
@@ -756,9 +756,9 @@ class TestLegacyAccessGroupMigration(unittest.TestCase):
     def test_update_migrates_to_dedicated_group_and_never_touches_foreign_group(
         self, mock_add, mock_remove, mock_dir, mock_apply, mock_smb
     ):
-        result = smb_shares.update_share("test", permissions={"wieslaw": "rw"}, managed_conf_path=self.managed)
+        result = smb_shares.update_share("test", permissions={"jan": "rw"}, managed_conf_path=self.managed)
         self.assertTrue(result["success"])
-        mock_add.assert_called_once_with("wieslaw", "test_access")
+        mock_add.assert_called_once_with("jan", "test_access")
         mock_remove.assert_not_called()
         mock_dir.assert_called_once_with("/srv/test", "test_access")
 
@@ -767,13 +767,13 @@ class TestLegacyAccessGroupMigration(unittest.TestCase):
     @mock.patch("nas_monitor.smb_shares._validate_and_apply", return_value={"success": True})
     def test_delete_never_groupdels_a_foreign_group(self, mock_apply, mock_run, mock_find, mock_smb):
         smb_shares.delete_share("test", managed_conf_path=self.managed)
-        # "tomek" must never be passed to groupdel - close-share (a
+        # "anna" must never be passed to groupdel - close-share (a
         # separate, unrelated best-effort step) is still expected to
         # run, so this checks specifically for the absence of a
         # groupdel-shaped call rather than asserting run() was never
         # invoked at all.
         for call in mock_run.call_args_list:
-            self.assertNotIn("tomek", call.args[0])
+            self.assertNotIn("anna", call.args[0])
 
     @mock.patch("nas_monitor.smb_shares.system_tools.find_binary", return_value="/usr/sbin/groupdel")
     @mock.patch("nas_monitor.smb_shares.system_tools.run", return_value=(0, "", ""))
@@ -917,7 +917,7 @@ class TestUpdateShareWithPermissions(unittest.TestCase):
             "path": "/srv/dane",
             "comment": "",
             "access_group": "dane_access",
-            "permissions": {"tomek": "rw"},
+            "permissions": {"anna": "rw"},
             "managed": True,
         }
 
@@ -932,10 +932,10 @@ class TestUpdateShareWithPermissions(unittest.TestCase):
     def test_adds_new_member_without_touching_existing_one(self, mock_read, mock_add, mock_remove, mock_dir, mock_apply, mock_smb):
         mock_read.return_value = [dict(self.existing_share)]
         result = smb_shares.update_share(
-            "dane", permissions={"tomek": "rw", "wacek": "ro"}, managed_conf_path=self.managed
+            "dane", permissions={"anna": "rw", "jan": "ro"}, managed_conf_path=self.managed
         )
         self.assertTrue(result["success"])
-        mock_add.assert_called_once_with("wacek", "dane_access")
+        mock_add.assert_called_once_with("jan", "dane_access")
         mock_remove.assert_not_called()
 
     @mock.patch("nas_monitor.smb_shares._validate_and_apply", return_value={"success": True})
@@ -945,7 +945,7 @@ class TestUpdateShareWithPermissions(unittest.TestCase):
     @mock.patch("nas_monitor.smb_shares._read_managed_shares")
     def test_changing_rw_to_ro_does_not_touch_group_membership(self, mock_read, mock_add, mock_remove, mock_dir, mock_apply, mock_smb):
         mock_read.return_value = [dict(self.existing_share)]
-        result = smb_shares.update_share("dane", permissions={"tomek": "ro"}, managed_conf_path=self.managed)
+        result = smb_shares.update_share("dane", permissions={"anna": "ro"}, managed_conf_path=self.managed)
         self.assertTrue(result["success"])
         mock_add.assert_not_called()
         mock_remove.assert_not_called()
@@ -959,7 +959,7 @@ class TestUpdateShareWithPermissions(unittest.TestCase):
         mock_read.return_value = [dict(self.existing_share)]
         result = smb_shares.update_share("dane", permissions={}, managed_conf_path=self.managed)
         self.assertTrue(result["success"])
-        mock_remove.assert_called_once_with("tomek", "dane_access")
+        mock_remove.assert_called_once_with("anna", "dane_access")
         mock_add.assert_not_called()
 
     @mock.patch("nas_monitor.smb_shares._read_managed_shares")
@@ -972,7 +972,7 @@ class TestUpdateShareWithPermissions(unittest.TestCase):
     @mock.patch("nas_monitor.smb_shares._read_managed_shares")
     def test_rejects_invalid_permission_level(self, mock_read, mock_smb):
         mock_read.return_value = [dict(self.existing_share)]
-        result = smb_shares.update_share("dane", permissions={"tomek": "sudo"}, managed_conf_path=self.managed)
+        result = smb_shares.update_share("dane", permissions={"anna": "sudo"}, managed_conf_path=self.managed)
         self.assertFalse(result["success"])
 
 
@@ -1073,7 +1073,7 @@ class TestGroupGrantsRoundTrip(unittest.TestCase):
             "name": "wakacje",
             "path": "/srv/wakacje",
             "comment": "",
-            "permissions": {"tomek": "rw"},
+            "permissions": {"anna": "rw"},
             "group_grants": {"rodzina": "rw", "goscie": "ro"},
             "access_group": "wakacje_access",
         }
@@ -1083,7 +1083,7 @@ class TestGroupGrantsRoundTrip(unittest.TestCase):
 
         with open(self.managed, "w") as fh:
             fh.write(content)
-        with mock.patch("nas_monitor.smb_shares._resolve_group_members", side_effect=lambda gs: ["tomek"] if "wakacje_access" in gs else []):
+        with mock.patch("nas_monitor.smb_shares._resolve_group_members", side_effect=lambda gs: ["anna"] if "wakacje_access" in gs else []):
             result = smb_shares._read_managed_shares(self.managed)
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["group_grants"], {"rodzina": "rw", "goscie": "ro"})
