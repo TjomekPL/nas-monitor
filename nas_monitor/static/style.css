@@ -1635,3 +1635,30 @@ a.btn-primary { display: inline-block; text-decoration: none; }
 }
 .share-quota { margin-top: 4px; max-width: 260px; }
 .share-quota-text { margin-bottom: 2px; }
+
+/* Docker tab */
+#docker-logs-dialog { width: min(900px, 92vw); }
+#docker-logs-pre { height: 55vh; }
+.docker-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.docker-table th, .docker-table td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.docker-table thead th { color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.docker-name { font-weight: 600; }
+.docker-state { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.docker-state::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--text-muted); }
+.docker-state[data-state="running"]::before { background: var(--ok); }
+.docker-state[data-state="paused"]::before,
+.docker-state[data-state="restarting"]::before { background: var(--warn); }
+.docker-state[data-state="dead"]::before { background: var(--danger, #d9534f); }
+.docker-ports { display: flex; flex-wrap: wrap; gap: 6px; }
+.docker-port {
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: 12px;
+  text-decoration: none;
+  color: var(--accent, inherit);
+}
+a.docker-port:hover { border-color: var(--accent, var(--border)); }
+span.docker-port { color: var(--text-muted); }
+.docker-actions-cell { white-space: nowrap; text-align: right; }
+.docker-actions-cell .link-btn { margin-left: 10px; }

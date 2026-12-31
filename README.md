@@ -81,6 +81,15 @@ się do kontenera bez takiego dostępu.
 (`mkfs.ext4 -m 0`), bo na woluminie z danymi to tylko stracone miejsce; dotyczy
 pojedynczych dysków i macierzy.
 
+**Docker** - zakładka pojawia się tylko, gdy działa gniazdo Dockera
+(`/var/run/docker.sock`): lista kontenerów (stan, obraz, projekt compose),
+klikalne opublikowane porty (adres bierze się z tego, pod którym otwarto panel;
+porty 443/8443/9443 po https), start/stop/restart/pauza/wznowienie oraz podgląd
+ostatnich linii logów. Zatrzymanie i restart wymagają potwierdzenia (Portainer
+dostaje dodatkowe ostrzeżenie). Tworzenie i usuwanie kontenerów zostaje po
+stronie compose/Portainera. Kontenery z siecią `host` nie publikują portów,
+więc nie mają linków.
+
 **Limity miejsca (quota)** - limit rozmiaru per udział (project quota), ustawiany
 w oknie udziału; pasek zajęte/limit przy udziale. Działa zależnie od systemu
 plików: ext4 i xfs tak, btrfs i exfat nie (panel pokazuje powód). Nowe
@@ -276,6 +285,7 @@ nas_monitor/
   update_manager.py             - self-update aplikacji przez git
   system_update.py               - aktualizacje systemowe przez apt
   quota.py                       - limity miejsca per udział (project quota)
+  docker_manage.py               - kontenery Docker przez gniazdo (lista, akcje, logi)
   app.py              - Flask app, wszystkie trasy
   templates/
     dashboard.html

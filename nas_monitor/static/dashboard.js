@@ -5452,9 +5452,9 @@ if (disksTabPanel) {
 // unified to the same model (his explicit ask - the app check used to
 // also re-run every time the account dialog opened, on top of this
 // same interval, which read as redundant and noisy alongside the
-// system check's already-periodic behavior). Opening the account
-// dialog also fires an immediate fresh check on top of this (see
-// openAccountDialog) - this interval only governs how often the
+// system check's already-periodic behavior). Opening the Updates tab
+// also fires an immediate fresh check on top of this (see
+// tabRefreshFns) - this interval only governs how often the
 // statusbar refreshes itself in the background, unattended. 6h (his
 // explicit preference, revised from an initial 30 min): neither GitHub
 // releases nor apt's package index change often enough to justify
@@ -5464,3 +5464,224 @@ checkForUpdate();
 setInterval(checkForUpdate, UPDATE_CHECK_INTERVAL_MS);
 checkForSystemUpdate();
 setInterval(checkForSystemUpdate, UPDATE_CHECK_INTERVAL_MS);
+
+
+// --------------------------------------------------------------------
+// Docker tab - only exists when the Docker socket answers: the tab
+// button stays hidden otherwise (and is hidden again if Docker goes
+// away while the panel is open). Listing + start/stop/restart/pause/
+// resume + log tail; creating/removing containers is left to compose
+// and Portainer on purpose.
+// --------------------------------------------------------------------
+
+const dockerTabBtn = document.getElementById("docker-tab-btn");
+const dockerContainerEl = document.getElementById("docker-container");
+const dockerLogsDialog = document.getElementById("docker-logs-dialog");
+const dockerLogsTitle = document.getElementById("docker-logs-title");
+const dockerLogsPre = document.getElementById("docker-logs-pre");
+const dockerLogsError = document.getElementById("docker-logs-error");
+const DOCKER_HTTPS_PORTS = new Set([443, 8443, 9443]);
+let lastDockerSignature = "";
+let lastDockerData = null;
+let dockerLogsContainer = null;
+
+function dockerStateLabel(state) {
+  switch (state) {
+    case "running": return t("ui.docker.stateRunning");
+    case "exited": return t("ui.docker.stateExited");
+    case "paused": return t("ui.docker.statePaused");
+    case "restarting": return t("ui.docker.stateRestarting");
+    case "created": return t("ui.docker.stateCreated");
+    case "dead": return t("ui.docker.stateDead");
+    default: return state || "?";
+  }
+}
+
+function dockerButtonsFor(state) {
+  if (state === "running") return ["pause", "restart", "stop"];
+  if (state === "paused") return ["unpause", "stop"];
+  if (state === "restarting") return ["stop"];
+  return ["start"];
+}
+
+function dockerActionLabel(action) {
+  switch (action) {
+    case "start": return t("ui.docker.startBtn");
+    case "stop": return t("ui.docker.stopBtn");
+    case "restart": return t("ui.docker.restartBtn");
+    case "pause": return t("ui.docker.pauseBtn");
+    default: return t("ui.docker.unpauseBtn");
+  }
+}
+
+async function dockerAction(container, action) {
+  if (action === "stop" || action === "restart") {
+    const key = action === "stop" ? "msg.confirmDockerStop" : "msg.confirmDockerRestart";
+    let message = t(key, { name: container.name });
+    if (/portainer/i.test(container.name) || /portainer/i.test(container.image)) {
+      message += "\n\n" + t("msg.confirmDockerPortainer");
+    }
+    if (!(await confirmDialog(message, { danger: true }))) return;
+  }
+  try {
+    const res = await fetch(`/api/docker/containers/${encodeURIComponent(container.id)}/${action}`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok || !data.success) showToast(apiErrorMessage(data, res), true);
+  } catch (err) {
+    showToast(t("msg.connectionErrorDetail", { detail: err.message }), true);
+  }
+  lastDockerSignature = "";
+  loadDocker();
+}
+
+function buildDockerPorts(container) {
+  const wrap = document.createElement("div");
+  wrap.className = "docker-ports";
+  if (!container.ports.length) {
+    const none = document.createElement("span");
+    none.className = "field-hint";
+    none.textContent = container.host_network ? t("ui.docker.hostNetwork") : t("ui.docker.noPorts");
+    wrap.appendChild(none);
+    return wrap;
+  }
+  for (const port of container.ports) {
+    if (port.type !== "tcp") {
+      const plain = document.createElement("span");
+      plain.className = "docker-port mono";
+      plain.textContent = `:${port.public}/${port.type}`;
+      wrap.appendChild(plain);
+      continue;
+    }
+    const scheme = DOCKER_HTTPS_PORTS.has(port.public) ? "https" : "http";
+    const link = document.createElement("a");
+    link.className = "docker-port mono";
+    link.href = `${scheme}://${window.location.hostname}:${port.public}`;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = `:${port.public}`;
+    wrap.appendChild(link);
+  }
+  return wrap;
+}
+
+function renderDocker(data) {
+  dockerContainerEl.textContent = "";
+  if (!data.containers.length) {
+    emptyState(dockerContainerEl, t("ui.docker.empty"));
+    return;
+  }
+  const table = document.createElement("table");
+  table.className = "docker-table";
+  table.innerHTML = `<thead><tr><th>${t("ui.docker.colContainer")}</th><th>${t("ui.docker.colState")}</th><th>${t("ui.docker.colPorts")}</th><th></th></tr></thead>`;
+  const tbody = document.createElement("tbody");
+  for (const c of data.containers) {
+    const tr = document.createElement("tr");
+
+    const tdName = document.createElement("td");
+    const nameEl = document.createElement("div");
+    nameEl.className = "docker-name";
+    nameEl.textContent = c.name;
+    const imageEl = document.createElement("div");
+    imageEl.className = "mono sub";
+    imageEl.textContent = c.project ? `${c.image} \u00b7 ${c.project}` : c.image;
+    tdName.append(nameEl, imageEl);
+
+    const tdState = document.createElement("td");
+    const stateEl = document.createElement("span");
+    stateEl.className = "docker-state";
+    stateEl.dataset.state = c.state;
+    stateEl.textContent = dockerStateLabel(c.state);
+    const statusEl = document.createElement("div");
+    statusEl.className = "sub";
+    statusEl.textContent = c.status;
+    tdState.append(stateEl, statusEl);
+
+    const tdPorts = document.createElement("td");
+    tdPorts.appendChild(buildDockerPorts(c));
+
+    const tdActions = document.createElement("td");
+    tdActions.className = "docker-actions-cell";
+    for (const action of dockerButtonsFor(c.state)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "link-btn" + (action === "stop" ? " danger" : "");
+      btn.textContent = dockerActionLabel(action);
+      btn.addEventListener("click", () => dockerAction(c, action));
+      tdActions.appendChild(btn);
+    }
+    const logsBtn = document.createElement("button");
+    logsBtn.type = "button";
+    logsBtn.className = "link-btn";
+    logsBtn.textContent = t("ui.docker.logsBtn");
+    logsBtn.addEventListener("click", () => openDockerLogs(c));
+    tdActions.appendChild(logsBtn);
+
+    tr.append(tdName, tdState, tdPorts, tdActions);
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  dockerContainerEl.appendChild(table);
+}
+
+async function loadDocker() {
+  let data;
+  try {
+    const res = await fetch("/api/docker/containers");
+    data = await res.json();
+  } catch (err) {
+    return; // transient - keep what's on screen
+  }
+  const wasHidden = dockerTabBtn.style.display === "none";
+  dockerTabBtn.style.display = data.available ? "" : "none";
+  if (!data.available) {
+    if (dockerTabBtn.classList.contains("active")) activateTab(tabButtons[0].dataset.tab);
+    lastDockerSignature = "";
+    return;
+  }
+  // Restoring the remembered tab happens before this first answer:
+  // if it was Docker, go back to it now that the button exists.
+  if (wasHidden && localStorage.getItem("nas-monitor-tab") === "docker") activateTab("docker");
+  const signature = JSON.stringify(data);
+  if (signature === lastDockerSignature) return; // don't rebuild the rows under the mouse
+  lastDockerSignature = signature;
+  lastDockerData = data;
+  renderDocker(data);
+}
+
+async function loadDockerLogs() {
+  if (!dockerLogsContainer) return;
+  dockerLogsError.textContent = "";
+  try {
+    const res = await fetch(`/api/docker/containers/${encodeURIComponent(dockerLogsContainer.id)}/logs?tail=300`);
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      dockerLogsError.textContent = apiErrorMessage(data, res);
+      return;
+    }
+    dockerLogsPre.textContent = data.logs || t("ui.docker.logsEmpty");
+    dockerLogsPre.scrollTop = dockerLogsPre.scrollHeight;
+  } catch (err) {
+    dockerLogsError.textContent = t("msg.connectionErrorDetail", { detail: err.message });
+  }
+}
+
+function openDockerLogs(container) {
+  dockerLogsContainer = container;
+  dockerLogsTitle.textContent = t("ui.docker.logsTitle", { name: container.name });
+  dockerLogsPre.textContent = "";
+  dockerLogsDialog.showModal();
+  loadDockerLogs();
+}
+
+document.getElementById("docker-logs-refresh").addEventListener("click", loadDockerLogs);
+document.getElementById("docker-logs-close").addEventListener("click", () => dockerLogsDialog.close());
+
+tabRefreshFns.docker = () => {
+  lastDockerSignature = "";
+  loadDocker();
+};
+window.i18n.onLanguageChange(() => {
+  if (lastDockerData) renderDocker(lastDockerData);
+});
+loadDocker();
+setInterval(loadDocker, REFRESH_MS);

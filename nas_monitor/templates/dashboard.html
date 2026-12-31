@@ -56,6 +56,7 @@
     <button type="button" class="tab-btn" data-tab="shares" role="tab" data-i18n="ui.tabs.shares">Udziały</button>
     <button type="button" class="tab-btn" data-tab="certs" role="tab" data-i18n="ui.tabs.certs">Certyfikaty</button>
     <button type="button" class="tab-btn" data-tab="network" role="tab" data-i18n="ui.tabs.network">Sieć</button>
+    <button type="button" class="tab-btn" data-tab="docker" role="tab" id="docker-tab-btn" style="display:none;" data-i18n="ui.tabs.docker">Docker</button>
     <button type="button" class="tab-btn" data-tab="updates" role="tab" data-i18n="ui.tabs.updates">Aktualizacje</button>
     <button type="button" class="tab-btn" data-tab="log" role="tab" data-i18n="ui.tabs.log">Log</button>
   </nav>
@@ -164,6 +165,16 @@
           <button type="button" id="network-pending-confirm-btn" class="btn-primary" data-i18n="ui.networkEditDialog.confirmBtn">Potwierdź</button>
         </div>
         <div id="network-container"></div>
+      </section>
+    </div>
+
+    <div class="tab-panel" data-tab="docker">
+      <section>
+        <div class="section-head">
+          <h2 data-i18n="ui.docker.heading">Kontenery Docker</h2>
+        </div>
+        <p class="subtitle" data-i18n="ui.docker.subtitle">Stan kontenerów, przejście do ich stron www i sterowanie (start, stop, pauza, restart).</p>
+        <div id="docker-container"></div>
       </section>
     </div>
 
@@ -358,6 +369,16 @@
         <button type="submit" id="share-submit" class="btn-primary" data-i18n="ui.shareDialog.createBtn">Utwórz</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="docker-logs-dialog">
+    <h3 id="docker-logs-title"></h3>
+    <pre id="docker-logs-pre" class="mono updates-console"></pre>
+    <p class="form-error" id="docker-logs-error"></p>
+    <div class="dialog-actions">
+      <button type="button" id="docker-logs-refresh" data-i18n="ui.docker.logsRefresh">Odśwież</button>
+      <button type="button" id="docker-logs-close" class="btn-primary" data-i18n="ui.docker.logsClose">Zamknij</button>
+    </div>
   </dialog>
 
   <dialog id="remove-deployment-dialog">

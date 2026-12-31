@@ -18,7 +18,7 @@ from flask import Flask, Response, jsonify, redirect, render_template, request, 
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, disk_labels, layout, raid_mutate, system_update, state_store, config_backup, quota, errors
+from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, disk_labels, layout, raid_mutate, system_update, state_store, config_backup, quota, errors, docker_manage
 
 # Every account that gets SMB access lands here by default - removable
 # afterward like any other group (just uncheck it in the edit form).
@@ -960,6 +960,40 @@ def api_users_delete(username):
     if had_deployments:
         response["note_code"] = "users.delete_remote_keys_remain"
     return jsonify(response)
+
+
+@app.route("/api/docker/containers")
+def api_docker_containers():
+    return jsonify(docker_manage.list_containers())
+
+
+@app.route("/api/docker/containers/<container_id>/<action>", methods=["POST"])
+def api_docker_action(container_id, action):
+    result = docker_manage.container_action(container_id, action)
+    name = _docker_name(container_id)
+    if not result["success"]:
+        oplog.log_event("docker", action, "failure", params={"name": name}, message=result.get("error_code", ""), error_context=result.get("error_context"))
+        status = 404 if result.get("error_code") == "docker.not_found" else 400
+        return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), status
+    oplog.log_event("docker", action, "success", params={"name": name})
+    return jsonify({"success": True})
+
+
+@app.route("/api/docker/containers/<container_id>/logs")
+def api_docker_logs(container_id):
+    result = docker_manage.container_logs(container_id, request.args.get("tail", docker_manage.LOG_TAIL_DEFAULT))
+    if not result["success"]:
+        status = 404 if result.get("error_code") == "docker.not_found" else 400
+        return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), status
+    return jsonify(result)
+
+
+def _docker_name(container_id: str) -> str:
+    """Container name for the operations log (falls back to the id)."""
+    for c in docker_manage.list_containers().get("containers", []):
+        if container_id.startswith(c["id"]) or c["id"].startswith(container_id[:12]):
+            return c["name"] or c["id"]
+    return container_id[:12]
 
 
 def quota_label(n) -> str:
