@@ -41,6 +41,7 @@ from nas_monitor import system_tools
 LOG_DIR = "/var/log/nas-monitor"
 LOG_PATH = f"{LOG_DIR}/system-update.log"
 REBOOT_REQUIRED_PATH = "/var/run/reboot-required"
+KERNEL_LINK = "/vmlinuz"  # Debian: symlink to the newest installed kernel image
 # The finished line carries the exit code: "<DONE_MARKER> (exit=0) ==="
 DONE_MARKER = "=== nas-monitor system update finished"
 _DONE_RE = re.compile(re.escape(DONE_MARKER) + r" \(exit=(\d+)\) ===")
@@ -52,6 +53,22 @@ SANDBOX_OFF = "APT::Sandbox::User=root"
 # Debian package names: lowercase alnum, + - . and an optional :arch.
 _PKG_RE = re.compile(r"^[a-z0-9][a-z0-9+.\-]*(:[a-z0-9\-]+)?$")
 _SANDBOX_ERROR_HINTS = ("seteuid", "setresuid", "Failed to set new user ids")
+
+
+def reboot_required() -> bool:
+    """True when the box should be restarted. Ubuntu drops a marker file,
+    Debian doesn't - there the telling fact is a newer kernel installed
+    than the one running: /vmlinuz is repointed by the kernel package to
+    the newest installed image, uname -r is what actually booted."""
+    if os.path.isfile(REBOOT_REQUIRED_PATH):
+        return True
+    try:
+        target = os.path.basename(os.readlink(KERNEL_LINK))
+    except OSError:
+        return False
+    if not target.startswith("vmlinuz-"):
+        return False
+    return target[len("vmlinuz-"):] != os.uname().release
 
 
 def _sandbox_refused(stderr: str) -> bool:
@@ -144,7 +161,7 @@ def check_for_updates() -> dict[str, Any]:
         "count": len(packages),
         "packages": packages,
         "update_available": len(packages) > 0,
-        "reboot_required": os.path.isfile(REBOOT_REQUIRED_PATH),
+        "reboot_required": reboot_required(),
         "running": running,
     }
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import subprocess as _sp
 
 _REAL_POPEN = _sp.Popen
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from nas_monitor import system_update
 
@@ -325,3 +325,32 @@ def test_stale_log_without_marker_is_not_running(tmp_path):
     os.utime(log, (old, old))
     with patch.object(system_update, "LOG_PATH", str(log)):
         assert system_update.is_running() is False
+
+
+def test_reboot_required_marker_file():
+    with patch.object(system_update.os.path, "isfile", return_value=True):
+        assert system_update.reboot_required() is True
+
+
+def test_reboot_required_debian_newer_kernel_installed(tmp_path):
+    link = tmp_path / "vmlinuz"
+    link.symlink_to("boot/vmlinuz-6.12.123+deb13-amd64")
+    with patch.object(system_update, "KERNEL_LINK", str(link)), \
+         patch.object(system_update.os.path, "isfile", return_value=False), \
+         patch.object(system_update.os, "uname", return_value=MagicMock(release="6.12.122+deb13-amd64")):
+        assert system_update.reboot_required() is True
+
+
+def test_reboot_not_required_when_running_newest_kernel(tmp_path):
+    link = tmp_path / "vmlinuz"
+    link.symlink_to("boot/vmlinuz-6.12.123+deb13-amd64")
+    with patch.object(system_update, "KERNEL_LINK", str(link)), \
+         patch.object(system_update.os.path, "isfile", return_value=False), \
+         patch.object(system_update.os, "uname", return_value=MagicMock(release="6.12.123+deb13-amd64")):
+        assert system_update.reboot_required() is False
+
+
+def test_reboot_not_required_without_kernel_link(tmp_path):
+    with patch.object(system_update, "KERNEL_LINK", str(tmp_path / "missing")), \
+         patch.object(system_update.os.path, "isfile", return_value=False):
+        assert system_update.reboot_required() is False
