@@ -530,6 +530,18 @@ window.NAS_I18N.pl = {
       consoleAppDone: "Aktualizacja zakończona pomyślnie - strona odświeży się za chwilę.",
       consoleConnectionLost: "Usługa restartuje się...",
     },
+    glances: {
+      heading: "Integracja z Homarr (API zgodne z Glances)",
+      subtitle: "Panel potrafi udawać Glances - w Homarze dodaj integrację „Glances” i wpisz adres poniżej, a widżety „System Health Monitoring” i „System Resources” pokażą procesor, pamięć, czas pracy i zajęte miejsce na dyskach tego serwera. Dostęp tylko z sieci lokalnej i tylko do odczytu.",
+      enabledLabel: "Udostępniaj dane dla Homarr",
+      urlLine: "Adres do wpisania w Homarze: {url}",
+      passwordLabel: "Hasło (opcjonalne)",
+      passwordSetHint: "Hasło jest zapisane - zostaw puste, żeby je zachować. Nazwa użytkownika: {user}.",
+      passwordNoneHint: "Bez hasła - dane mogą czytać wszystkie urządzenia w sieci lokalnej. Jeśli ustawisz hasło, wpisz je w Homarze razem z nazwą użytkownika „nas”.",
+      passwordClearLabel: "Usuń zapisane hasło",
+      dataHint: "Udostępniane: procesor, pamięć, obciążenie, czas pracy, dyski z zajętym miejscem, sieć, stan macierzy RAID (/api/4/raid) i aktywne alerty (/api/4/alert). Widżety Homarra pokazują tylko pierwszą część; RAID i alerty są dostępne dla innych narzędzi.",
+      saveBtn: "Zapisz",
+    },
     network: {
       heading: "Sieć",
       subtitle: "Zmiana adresu IP/bramy/DNS jest dostępna z NetworkManagerem lub ifupdown i wymaga potwierdzenia w ciągu 30s - inaczej wraca automatycznie do poprzednich ustawień.",
@@ -725,6 +737,7 @@ window.NAS_I18N.pl = {
     confirmSmartdApply: "Zastąpić /etc/smartd.conf konfiguracją nas-monitora? Oryginał zostanie zachowany i będzie można go przywrócić.",
     confirmSmartdRestore: "Przywrócić oryginalną konfigurację smartd?",
     confirmAlertsHistoryClear: "Wyczyścić historię alertów?",
+    glancesSaved: "Zapisano ustawienia integracji z Homarr",
     alertsSaved: "Zapisano ustawienia alertów",
     alertsTestSent: "Wysłano testowy e-mail",
     alertsTestSentPush: "Wysłano testowy push - sprawdź telefon",
@@ -815,6 +828,11 @@ window.NAS_I18N.pl = {
       invalid_action: "Nieznana akcja: {action}",
       not_found: "Nie ma takiego kontenera (mógł zostać usunięty)",
       action_failed: "Docker odmówił wykonania akcji ({action}): {detail}",
+    },
+    glances: {
+      invalid_value: "Nieprawidłowa wartość pola: {field}",
+      password_invalid: "Hasło musi mieć od {min} do {max} znaków (bez znaków sterujących)",
+      save_failed: "Nie udało się zapisać ustawień: {detail}",
     },
     alerts: {
       invalid_value: "Nieprawidłowa wartość pola: {field}",
@@ -1008,6 +1026,9 @@ window.NAS_I18N.pl = {
       restart: { success: "Zrestartowano kontener {name}", failure: "Nie udało się zrestartować kontenera {name}" },
       pause: { success: "Wstrzymano kontener {name}", failure: "Nie udało się wstrzymać kontenera {name}" },
       unpause: { success: "Wznowiono kontener {name}", failure: "Nie udało się wznowić kontenera {name}" },
+    },
+    glances: {
+      config_save: { success: "Zapisano ustawienia integracji z Homarr", failure: "Nie udało się zapisać ustawień integracji z Homarr" },
     },
     alerts: {
       config_save: { success: "Zapisano ustawienia alertów", failure: "Nie udało się zapisać ustawień alertów" },

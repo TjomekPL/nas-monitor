@@ -530,6 +530,18 @@ window.NAS_I18N.en = {
       consoleAppDone: "Update finished successfully - the page will refresh in a moment.",
       consoleConnectionLost: "The service is restarting...",
     },
+    glances: {
+      heading: "Homarr integration (Glances-compatible API)",
+      subtitle: "The panel can pose as Glances - in Homarr add a \"Glances\" integration with the address below, and the \"System Health Monitoring\" and \"System Resources\" widgets will show this server's CPU, memory, uptime and disk usage. LAN access only, read-only.",
+      enabledLabel: "Serve data to Homarr",
+      urlLine: "Address to enter in Homarr: {url}",
+      passwordLabel: "Password (optional)",
+      passwordSetHint: "A password is saved - leave empty to keep it. Username: {user}.",
+      passwordNoneHint: "No password - every device on the local network can read the data. If you set one, enter it in Homarr together with the username \"nas\".",
+      passwordClearLabel: "Remove the saved password",
+      dataHint: "Served: CPU, memory, load, uptime, disks with used space, network, RAID array state (/api/4/raid) and active alerts (/api/4/alert). Homarr's widgets only show the first part; RAID and alerts are there for other tools.",
+      saveBtn: "Save",
+    },
     network: {
       heading: "Network",
       subtitle: "Changing IP/gateway/DNS is available with NetworkManager or ifupdown and needs confirming within 30s, or it reverts to the previous settings automatically.",
@@ -725,6 +737,7 @@ window.NAS_I18N.en = {
     confirmSmartdApply: "Replace /etc/smartd.conf with the nas-monitor configuration? The original is kept and can be restored.",
     confirmSmartdRestore: "Restore the original smartd configuration?",
     confirmAlertsHistoryClear: "Clear the alert history?",
+    glancesSaved: "Homarr integration settings saved",
     alertsSaved: "Alert settings saved",
     alertsTestSent: "Test e-mail sent",
     alertsTestSentPush: "Test push sent - check your phone",
@@ -815,6 +828,11 @@ window.NAS_I18N.en = {
       invalid_action: "Unknown action: {action}",
       not_found: "No such container (it may have been removed)",
       action_failed: "Docker refused the action ({action}): {detail}",
+    },
+    glances: {
+      invalid_value: "Invalid value for field: {field}",
+      password_invalid: "The password must be {min} to {max} characters long (no control characters)",
+      save_failed: "Could not save the settings: {detail}",
     },
     alerts: {
       invalid_value: "Invalid value for field: {field}",
@@ -1008,6 +1026,9 @@ window.NAS_I18N.en = {
       restart: { success: "Restarted container {name}", failure: "Failed to restart container {name}" },
       pause: { success: "Paused container {name}", failure: "Failed to pause container {name}" },
       unpause: { success: "Resumed container {name}", failure: "Failed to resume container {name}" },
+    },
+    glances: {
+      config_save: { success: "Saved Homarr integration settings", failure: "Failed to save Homarr integration settings" },
     },
     alerts: {
       config_save: { success: "Saved alert settings", failure: "Failed to save alert settings" },

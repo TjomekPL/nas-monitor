@@ -226,6 +226,37 @@ filtrowanie po zakresie czasu, konfigurowalny limit przechowywania.
 - Logowanie na poziomie aplikacji (nie systemowe/PAM), konfigurowalny czas
   trwania sesji, blokada po zbyt wielu nieudanych próbach.
 
+### Integracja z Homarr (API zgodne z Glances)
+
+Panel potrafi udawać **Glances** (tylko odczyt), więc Homarr - i np. widżet
+Glances w Homepage - pokażą ten serwer bez doinstalowywania czegokolwiek na NAS.
+Domyślnie **wyłączone**; włączasz w zakładce **Sieć** → „Integracja z Homarr”.
+
+W Homarze: *Management → Integrations → Nowa → Glances*, URL
+`http://<adres-NAS>:61208` (panel wyświetla gotowy adres), potem w widżetach
+„System Health Monitoring” / „System Resources” wybierasz tę integrację.
+Jeśli w panelu ustawisz hasło, wpisz je w Homarze razem z użytkownikiem `nas`.
+
+- **Udostępniane** (nazwy pól jak w Glances v4): `cpu`, `percpu`, `core`,
+  `quicklook`, `mem`, `memswap`, `load`, `uptime`, `fs` (dyski z zajętym
+  miejscem - jeden wiersz na urządzenie, bez partycji rozruchowych i warstw
+  Dockera), `network`, `system`, `now`, `version`, `status`, `pluginslist`,
+  `all`, oraz `/api/4/<plugin>/<pole>`. Temperatury i SMART: puste listy.
+  Dodatkowo `raid` (macierze w formacie wtyczki `raid` Glances + `health`) i
+  `alert` (aktywne alerty panelu). Widżety Homarra pokazują tylko pierwszą grupę;
+  RAID i alerty są do odczytu dla innych narzędzi (`curl`, Home Assistant...).
+- **Bezpieczeństwo** (panel działa jako root, więc to nie jest przypadkowy
+  szczegół): osobny nasłuch nginx na porcie 61208 przyjmuje wyłącznie adresy
+  prywatne (10/8, 172.16/12, 192.168/16, fc00::/7, loopback); tylko GET; panel
+  odpowiada 404 na wszystko, co nie przeszło tym nasłuchem (nagłówek-znacznik
+  dodaje wyłącznie nginx, a na zwykłym HTTPS jest zerowany, do tego panel
+  ufa mu tylko z adresu pętli zwrotnej); bez logowania do panelu, ale z
+  opcjonalnym hasłem (HTTP Basic, w konfiguracji tylko hash). Port jest
+  zwykłym HTTP - dane dostępne w sieci lokalnej mogą podsłuchać inne
+  urządzenia w niej, więc hasło chroni przed przypadkowym odczytem, nie przed
+  kimś, kto już siedzi w sieci. Nie wystawiaj portu 61208 do internetu.
+- API v5 nie jest udawane (`/api/5/...` → 404) - Homarr sam wraca wtedy do v4.
+
 ## Wymagania systemowe
 
 ```bash
@@ -362,6 +393,7 @@ nas_monitor/
   ifupdown.py                - odczyt i przepisywanie stanzy interfejsu w /etc/network/interfaces
   config_backup.py            - kopia zapasowa konfiguracji + odtwarzanie (CLI)
   system_stats.py            - bieżące obciążenie CPU/RAM/dysk/sieć (pasek stanu)
+  glances_api.py             - API zgodne z Glances (tylko odczyt) dla Homarr
   oplog.py                - log operacji
   auth.py                   - konto administratora (poziom aplikacji): hasło, sesje
   setup_admin.py              - skrypt CLI wywoływany przez install.sh, ustawia konto admina

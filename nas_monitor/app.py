@@ -18,7 +18,7 @@ from flask import Flask, Response, jsonify, redirect, render_template, request, 
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, disk_labels, layout, raid_mutate, system_update, state_store, config_backup, quota, errors, docker_manage, alerts, health_schedule
+from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, disk_labels, layout, raid_mutate, system_update, state_store, config_backup, quota, errors, docker_manage, alerts, health_schedule, glances_api
 
 # Every account that gets SMB access lands here by default - removable
 # afterward like any other group (just uncheck it in the edit form).
@@ -145,7 +145,9 @@ def require_login():
         # lock the admin out of a tool that has no configured way to log
         # into yet. Once credentials exist, this branch stops applying.
         return None
-    if request.endpoint in ("login", "static"):
+    if request.endpoint in ("login", "static", "glances_api_route"):
+        # glances_api_route has its own gate (dedicated nginx listener +
+        # enabled switch + optional password) - see glances_api.check_access.
         return None
     if session.get("authenticated"):
         return None
@@ -1014,6 +1016,48 @@ def _ensure_alert_engine():
 
 def _fail_json(result, status=400):
     return jsonify({"success": False, "error_code": result["error_code"], "error_context": result.get("error_context", {})}), status
+
+
+# --------------------------------------------------------------------
+# Glances-compatible read-only API for Homarr & co. (nas_monitor/glances_api.py)
+# --------------------------------------------------------------------
+
+
+@app.route("/glances/api/<version>/", defaults={"rest": ""})
+@app.route("/glances/api/<version>/<path:rest>")
+def glances_api_route(version, rest):
+    """Only reachable through nginx's dedicated listener (it adds the
+    marker header; the normal HTTPS listener strips it). Everything else
+    gets a plain 404, exactly as if the route did not exist."""
+    peer = request.environ.get("werkzeug.proxy_fix.orig_remote_addr") or request.remote_addr
+    denied = glances_api.check_access(request.headers.get(glances_api.MARKER_HEADER), peer, request.headers.get("Authorization"))
+    if denied == 401:
+        return Response("Unauthorized", 401, {"WWW-Authenticate": 'Basic realm="nas-monitor"'})
+    if denied:
+        return Response("Not Found", 404)
+    if version != glances_api.API_VERSION:
+        return jsonify({"error": "not found"}), 404
+    body, status = glances_api.answer(rest)
+    response = jsonify(body)
+    response.status_code = status
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route("/api/glances", methods=["GET"])
+def api_glances():
+    return jsonify({"success": True, "config": glances_api.public_config()})
+
+
+@app.route("/api/glances/config", methods=["POST"])
+def api_glances_config():
+    body = _json_body()
+    result = glances_api.save_config(body)
+    if not result["success"]:
+        oplog.log_event("glances", "config_save", "failure", message=result.get("error_code", ""), error_context=result.get("error_context"))
+        return _fail_json(result)
+    oplog.log_event("glances", "config_save", "success")
+    return jsonify({"success": True, "config": result["config"]})
 
 
 @app.route("/api/alerts")

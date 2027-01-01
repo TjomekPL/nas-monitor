@@ -199,6 +199,7 @@ langToggleBtn.addEventListener("click", () => {
 window.i18n.onLanguageChange(() => {
   applyLangLabel();
   rerenderEverything();
+  renderGlances();
 });
 
 applyLangLabel();
@@ -390,7 +391,7 @@ const tabRefreshFns = {
   groups: () => loadGroups(),
   certs: () => loadSshKeys(),
   shares: () => loadShares(),
-  network: () => loadNetwork(),
+  network: () => { loadNetwork(); loadGlances(); },
   updates: () => { checkForUpdate(); checkForSystemUpdate(); },
   log: () => loadLog(),
 };
@@ -6124,6 +6125,75 @@ document.getElementById("alerts-ntfy-generate-btn").addEventListener("click", ()
   ALERT_FIELDS.ntfyTopic.value = randomNtfyTopic();
   alertsFormDirty = true;
 });
+
+// ---- Homarr integration (Glances-compatible API) ------------------------
+
+const glancesForm = document.getElementById("glances-form");
+const glancesEnabled = document.getElementById("glances-enabled");
+const glancesPassword = document.getElementById("glances-password");
+const glancesPasswordHint = document.getElementById("glances-password-hint");
+const glancesPasswordClearRow = document.getElementById("glances-password-clear-row");
+const glancesPasswordClear = document.getElementById("glances-password-clear");
+const glancesUrlLine = document.getElementById("glances-url-line");
+const glancesError = document.getElementById("glances-error");
+const glancesSaveBtn = document.getElementById("glances-save-btn");
+let glancesConfig = null;
+let glancesDirty = false;
+
+function renderGlances() {
+  if (!glancesConfig) return;
+  glancesEnabled.checked = glancesConfig.enabled;
+  glancesPassword.value = "";
+  glancesPasswordClear.checked = false;
+  glancesPasswordClearRow.style.display = glancesConfig.password_set ? "" : "none";
+  glancesPasswordHint.textContent = glancesConfig.password_set
+    ? t("ui.glances.passwordSetHint", { user: glancesConfig.username })
+    : t("ui.glances.passwordNoneHint");
+  glancesUrlLine.textContent = t("ui.glances.urlLine", { url: `http://${location.hostname}:${glancesConfig.port}` });
+}
+
+async function loadGlances({ force = false } = {}) {
+  if (glancesDirty && !force) return;
+  try {
+    const res = await fetch("/api/glances");
+    const data = await res.json();
+    if (res.ok && data.success) {
+      glancesConfig = data.config;
+      renderGlances();
+    }
+  } catch (err) {
+    // transient
+  }
+}
+
+glancesForm.addEventListener("input", () => { glancesDirty = true; });
+glancesForm.addEventListener("change", () => { glancesDirty = true; });
+glancesForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  glancesError.textContent = "";
+  glancesSaveBtn.disabled = true;
+  try {
+    const { res, data, ok } = await alertsPost("/api/glances/config", {
+      enabled: glancesEnabled.checked,
+      password: glancesPassword.value,
+      clear_password: glancesPasswordClear.checked,
+    });
+    if (!ok) {
+      glancesError.textContent = apiErrorMessage(data, res);
+      return;
+    }
+    glancesDirty = false;
+    glancesConfig = data.config;
+    renderGlances();
+    showToast(t("msg.glancesSaved"));
+  } catch (err) {
+    glancesError.textContent = t("msg.connectionErrorDetail", { detail: err.message });
+  } finally {
+    glancesSaveBtn.disabled = false;
+  }
+});
+
+loadGlances();
 
 // ---- routine health jobs: scrub + smartd --------------------------------
 

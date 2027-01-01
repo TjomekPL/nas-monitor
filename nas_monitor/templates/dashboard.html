@@ -167,6 +167,34 @@
           <button type="button" id="network-pending-confirm-btn" class="btn-primary" data-i18n="ui.networkEditDialog.confirmBtn">Potwierdź</button>
         </div>
         <div id="network-container"></div>
+
+        <div class="card" id="glances-card">
+          <div class="updates-card-head">
+            <h3 data-i18n="ui.glances.heading">Integracja z Homarr (API zgodne z Glances)</h3>
+          </div>
+          <p class="subtitle" data-i18n="ui.glances.subtitle"></p>
+          <form id="glances-form" autocomplete="off">
+            <label class="inline">
+              <input type="checkbox" id="glances-enabled">
+              <span data-i18n="ui.glances.enabledLabel">Udostępniaj dane dla Homarr</span>
+            </label>
+            <p class="field-hint" id="glances-url-line"></p>
+            <label>
+              <span class="label-text" data-i18n="ui.glances.passwordLabel">Hasło (opcjonalne)</span>
+              <input type="password" id="glances-password" autocomplete="new-password">
+              <span class="field-hint" id="glances-password-hint"></span>
+            </label>
+            <label class="inline" id="glances-password-clear-row" style="display:none;">
+              <input type="checkbox" id="glances-password-clear">
+              <span data-i18n="ui.glances.passwordClearLabel">Usuń zapisane hasło</span>
+            </label>
+            <p class="field-hint" data-i18n="ui.glances.dataHint"></p>
+            <p class="form-error" id="glances-error"></p>
+            <div class="dialog-actions">
+              <button type="submit" id="glances-save-btn" class="btn-primary" data-i18n="ui.glances.saveBtn">Zapisz</button>
+            </div>
+          </form>
+        </div>
       </section>
     </div>
 
