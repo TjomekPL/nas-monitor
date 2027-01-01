@@ -122,14 +122,15 @@ def wait_for(check: Callable[[], bool], timeout: float, interval: float = 5.0,
         sleep(interval)
 
 
-def ssh_shutdown(host: str, user: str, port: int, identity_file: str) -> tuple[bool, str]:
+def ssh_shutdown(host: str, user: str, port: int, identity_file: str,
+                 command: str = "systemctl poweroff") -> tuple[bool, str]:
     """Ask the remote machine to power off. The connection is cut by the
     shutdown itself, so exit code 255 right after the command counts as
     success; the caller confirms by watching the machine go down."""
     ssh = system_tools.find_binary("ssh")
     if ssh is None:
         return False, "ssh: not installed"
-    command = "systemctl poweroff" if user == "root" else "sudo -n systemctl poweroff"
+    command = command if user == "root" else "sudo -n " + command
     cmd = [ssh, *SSH_OPTIONS, "-i", identity_file, "-p", str(port), f"{user}@{host}", command]
     code, out, err = system_tools.run(cmd, timeout=40)
     text = (err or out or "").strip()

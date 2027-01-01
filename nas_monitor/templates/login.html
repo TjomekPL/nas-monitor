@@ -8,7 +8,7 @@
   <link rel="alternate icon" href="{{ static_url('icons/favicon.ico') }}">
   <link rel="apple-touch-icon" href="{{ static_url('icons/apple-touch-icon.png') }}">
   <link rel="stylesheet" href="{{ static_url('style.css') }}">
-  <script>
+  <script nonce="{{ csp_nonce }}">
     (function () {
       var saved = localStorage.getItem("nas-monitor-theme");
       // Respect an explicit saved choice either way; with none yet (e.g.

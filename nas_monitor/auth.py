@@ -115,6 +115,8 @@ def log_failed_login_attempt(username: str, remote_addr: str | None) -> None:
 # for the same multi-worker concern) - an in-memory counter would reset
 # per-worker and let an attacker get MAX_ATTEMPTS tries per worker
 # instead of in total.
+MAX_TRACKED_USERNAMES = 200
+MAX_TRACKED_USERNAME_LENGTH = 64
 MAX_LOGIN_ATTEMPTS = 5
 LOGIN_ATTEMPT_WINDOW_SECONDS = 300
 LOGIN_LOCKOUT_SECONDS = 300
@@ -130,6 +132,27 @@ def auth_enabled() -> bool:
 
 def is_configured() -> bool:
     return state_store.load(CREDENTIALS_FILE, default=None) is not None
+
+
+def credentials_status() -> str:
+    """"ok" (usable credentials), "missing" (no file: setup never ran) or
+    "unreadable" (a file is there but cannot be read or is damaged). The
+    last one must never be treated like "missing": a corrupt credentials
+    file would otherwise switch the login off for everybody."""
+    path = os.path.join(state_store.STATE_DIR, CREDENTIALS_FILE)
+    if not os.path.lexists(path):
+        return "missing"
+    data = state_store.load(CREDENTIALS_FILE, default=None)
+    if isinstance(data, dict) and data.get("username") and data.get("password_hash"):
+        return "ok"
+    return "unreadable"
+
+
+def session_epoch() -> str:
+    """Changes whenever the password changes or is reset - sessions that carry
+    an older value stop being valid, so a stolen cookie dies with the password."""
+    data = state_store.load(CREDENTIALS_FILE, default=None)
+    return str(data.get("session_epoch", "")) if isinstance(data, dict) else ""
 
 
 def get_username() -> str | None:
@@ -174,6 +197,7 @@ def set_credentials(username: str, password: str) -> dict[str, Any]:
         # None = "until the browser closes" (a non-permanent session
         # cookie) - the default; a number is hours.
         "session_duration_minutes": existing.get("session_duration_minutes"),
+        "session_epoch": secrets.token_hex(16),
     }
     save_result = state_store.save(CREDENTIALS_FILE, data)
     if not save_result["success"]:
@@ -199,7 +223,7 @@ def is_locked_out(username: str) -> tuple[bool, int]:
     would be expensive, but there's no reason to do it at all once a
     username is locked."""
     attempts = state_store.load(LOGIN_ATTEMPTS_FILE, default={})
-    entry = attempts.get(username)
+    entry = attempts.get(username[:MAX_TRACKED_USERNAME_LENGTH])
     if not entry:
         return False, 0
     remaining = entry.get("locked_until", 0) - time.time()
@@ -214,6 +238,17 @@ def record_failed_login(username: str) -> None:
     lockout expires."""
     attempts = state_store.load(LOGIN_ATTEMPTS_FILE, default={})
     now = time.time()
+    username = username[:MAX_TRACKED_USERNAME_LENGTH]
+    # the file is written for every failed attempt, with names an anonymous client chooses:
+    # drop what has expired and cap the total so it cannot be grown without limit
+    attempts = {k: v for k, v in attempts.items()
+                if v.get("locked_until", 0) > now or now - v.get("window_start", now) <= LOGIN_ATTEMPT_WINDOW_SECONDS}
+    while len(attempts) >= MAX_TRACKED_USERNAMES and username not in attempts:
+        # never evict a running lockout (that would let a flood of random names lift it)
+        evictable = [k for k, v in attempts.items() if v.get("locked_until", 0) <= now]
+        if not evictable:
+            return
+        attempts.pop(evictable[0])
     entry = attempts.get(username) or {"count": 0, "window_start": now}
     if now - entry.get("window_start", now) > LOGIN_ATTEMPT_WINDOW_SECONDS:
         entry = {"count": 0, "window_start": now}
@@ -231,6 +266,7 @@ def clear_login_attempts(username: str) -> None:
     possible signal that whatever failures preceded it weren't an
     attack in progress."""
     attempts = state_store.load(LOGIN_ATTEMPTS_FILE, default={})
+    username = username[:MAX_TRACKED_USERNAME_LENGTH]
     if username in attempts:
         del attempts[username]
         state_store.save(LOGIN_ATTEMPTS_FILE, attempts)
@@ -250,6 +286,7 @@ def change_password(current_password: str, new_password: str) -> dict[str, Any]:
         return errors.propagate(result, validation)
 
     data["password_hash"] = generate_password_hash(new_password)
+    data["session_epoch"] = secrets.token_hex(16)
     save_result = state_store.save(CREDENTIALS_FILE, data)
     if not save_result["success"]:
         return errors.fail(result, "system.io_failed", path=CREDENTIALS_FILE, detail=save_result.get("error", ""))

@@ -166,7 +166,8 @@ def test_route_password_challenge(client):
 def test_route_ignores_the_panel_login_but_keeps_everything_else_protected(client, monkeypatch):
     from nas_monitor import auth
     monkeypatch.setattr(auth, "auth_enabled", lambda: True)
-    monkeypatch.setattr(auth, "is_configured", lambda: True)
+    monkeypatch.setattr(auth, "credentials_status", lambda: "ok")
+    monkeypatch.setattr(auth, "session_epoch", lambda: "")
     enable()
     assert client.get("/glances/api/4/cpu", headers=MARK).status_code == 200
     assert client.get("/api/glances").status_code == 401

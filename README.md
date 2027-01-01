@@ -321,8 +321,21 @@ Przebieg każdego zadania można śledzić na żywo w karcie **Podgląd operacji
 na górze zakładki Zadania (przycisk Pokaż/Ukryj, wybór zadania z listy,
 otwiera się też przyciskiem „Podgląd” i po „Uruchom teraz”). Widać tam kolejne
 kroki (budzenie, montowanie, nazwy kopiowanych plików, postęp rsync,
-odmontowanie, wyłączenie); pełny zapis ostatniego uruchomienia leży w pliku
+odmontowanie, wyłączenie; rsync najpierw skanuje całe drzewo, więc procent jest liczony od prawdziwej sumy danych, kosztem dłuższego startu przy milionach plików); pełny zapis ostatniego uruchomienia leży w pliku
 `/run/nas-monitor-task-<id>.log`, a skrót trafia do Historii.
+
+**Kreator wyłączania** (w zadaniu, przy opcji „Wyłącz serwer po zakończeniu”): wybierasz
+system zdalnej maszyny (OpenMediaVault, TrueNAS SCALE, TrueNAS CORE, inny Linux/Unix),
+a kreator podpowiada użytkownika i polecenie wyłączenia (`systemctl poweroff`,
+na TrueNAS CORE `shutdown -p now`; polecenie można zmienić). Jednorazowo podajesz
+hasło zdalnego użytkownika: panel wgrywa klucz publiczny konta `nas-sync`
+do `authorized_keys`, a dla użytkownika innego niż root (OMV / zwykły Linux) dopisuje
+w `/etc/sudoers.d/nas-monitor-poweroff` regułę tylko dla polecenia wyłączenia
+(sprawdzoną `visudo -cf`). Na końcu TESTUJE logowanie kluczem i uprawnienie
+(`sudo -n -l`) bez wyłączania serwera. Hasło idzie wyłącznie przez zmienną
+środowiskową `sshpass -e` / stdin `sudo -S`, nie trafia do argv, dysku ani logu.
+Na TrueNAS klucz i sudo należą do jego GUI, więc kreator tylko testuje i pokazuje,
+co kliknąć (z kluczem do skopiowania).
 
 Przycisk **Wyślij pakiet WOL teraz** w oknie zadania pozwala sprawdzić samo
 budzenie, zanim ustawisz harmonogram.
@@ -537,3 +550,26 @@ mutująca funkcja zwraca `error_code`/`warning_code` + kontekst do
 interpolacji zamiast gotowego zdania - cały tekst mieszka w
 `nas_monitor/static/i18n/{pl,en}.js`. Dodanie kolejnego języka to jeden
 nowy plik na wzór `pl.js`/`en.js`.
+
+
+## Bezpieczeństwo - co panel robi, a czego nie
+
+- **Logowanie jest domyślnie zamknięte.** Uszkodzony plik z danymi logowania nie wyłącza logowania
+  (odpowiedź 503 zamiast otwartego panelu). Przed pierwszą konfiguracją panel działa tylko z samego NAS-a;
+  hasło ustawia `sudo /opt/nas-monitor/reset-admin-password.sh`.
+- **Zmiana lub reset hasła kończy wszystkie inne sesje** (ukradzione ciasteczko przestaje działać).
+- **Blokada prób logowania** ma ograniczony rozmiar pliku i nie da się jej zdjąć zalewem losowych nazw.
+- **Nagłówki:** CSP (skrypty tylko z `nonce`, `frame-ancestors 'none'`), `X-Frame-Options: DENY`,
+  `nosniff`, `Referrer-Policy`, `Cache-Control: no-store` dla API i stron. Ciasteczko sesji ma `HttpOnly`,
+  `SameSite=Lax` i `Secure` przy połączeniu HTTPS.
+- **Dane z systemu (etykiety i modele dysków, punkty montowania, nazwy macierzy i interfejsów) są escapowane**
+  przed wstawieniem do strony, więc spreparowany pendrive nie wykona skryptu w panelu. Pilnuje tego test.
+- **Komentarz udziału Samby** nie może zawierać nowej linii (nie da się przemycić opcji do `smb.conf`).
+- Hasła zdalnych serwerów (SMB, kreator wyłączania) trafiają tylko do plików `0600`, zmiennej środowiskowej
+  albo stdin - nigdy do argumentów poleceń, logu operacji ani odpowiedzi API.
+
+Świadome ograniczenia: panel działa jako root, więc osoba z ważną sesją może wszystko (także uruchamiać własne
+polecenia w zadaniach) - dlatego sesja, hasło i certyfikat TLS są najważniejsze. Certyfikat jest samopodpisany
+(bez HSTS, żeby nie zablokować dostępu po jego wymianie). Port 61208 (Glances/Homarr) jest plain HTTP, tylko dla
+adresów prywatnych i wyłączony, dopóki go nie włączysz. Aktualizacja z GitHuba uruchamia `install.sh` jako root,
+więc konto GitHub z repozytorium trzeba chronić (2FA).

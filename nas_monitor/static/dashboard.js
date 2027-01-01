@@ -482,8 +482,15 @@ function renderUsageBar(container, usage) {
   `;
 }
 
+// Anything that comes from the system (disk model/label/serial, mount points, interface data...)
+// can be attacker-controlled (a USB stick with a crafted label), so it is escaped before it is put into innerHTML.
+function escapeHtml(value) {
+  return String(value === null || value === undefined ? "" : value)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
 function emptyState(container, text) {
-  container.innerHTML = `<p class="empty-state">${text}</p>`;
+  container.innerHTML = `<p class="empty-state">${escapeHtml(text)}</p>`;
 }
 
 let lastRaidData = [];
@@ -1089,12 +1096,12 @@ function renderRawDisks(disks) {
     else if (isMember) row.className = "disk-row-member";
     else if (d.transport === "raid") row.className = "disk-row-array";
     row.innerHTML = `
-      <td class="mono">${d.name}</td>
-      <td>${d.label || ""}</td>
-      <td>${d.size}</td>
-      <td>${d.model}${d.transport === "usb" ? ` <span class="pill pill-warn">USB</span>` : ""}</td>
-      <td class="mono">${d.serial}</td>
-      <td class="mono">${d.fstype || t("ui.rawDisks.fstypeNone")}</td>
+      <td class="mono">${escapeHtml(d.name)}</td>
+      <td>${escapeHtml(d.label || "")}</td>
+      <td>${escapeHtml(d.size)}</td>
+      <td>${escapeHtml(d.model)}${d.transport === "usb" ? ` <span class="pill pill-warn">USB</span>` : ""}</td>
+      <td class="mono">${escapeHtml(d.serial)}</td>
+      <td class="mono">${d.fstype ? escapeHtml(d.fstype) : t("ui.rawDisks.fstypeNone")}</td>
     `;
 
     const statusCell = document.createElement("td");
@@ -1110,7 +1117,7 @@ function renderRawDisks(disks) {
       // button that can only ever fail would just be confusing. Plain
       // info text instead, plus the same health-check every other
       // disk gets.
-      statusCell.innerHTML = `<span class="pill pill-neutral">${t("ui.rawDisks.statusBootDisk")}</span> <span class="mono">${d.mount_point || ""}</span>`;
+      statusCell.innerHTML = `<span class="pill pill-neutral">${t("ui.rawDisks.statusBootDisk")}</span> <span class="mono">${escapeHtml(d.mount_point || "")}</span>`;
       addCheckStatusButton(actions, d);
     } else if (isMember) {
       // A member disk's own Format/Wipe/Mount never make sense (its
@@ -1120,14 +1127,14 @@ function renderRawDisks(disks) {
       // standalone action here (his explicit call: a per-member
       // "Detach" invited pulling a disk before a replacement was even
       // lined up - everything now goes through one guided flow).
-      statusCell.innerHTML = `<span class="pill pill-neutral">${t("ui.rawDisks.statusRaidMember", { array: d.raid_array })}</span>`;
+      statusCell.innerHTML = `<span class="pill pill-neutral">${t("ui.rawDisks.statusRaidMember", { array: escapeHtml(d.raid_array) })}</span>`;
     } else if (d.is_raid_member) {
       // Fallback for the rare case a member's own array didn't come
       // back in this same list (detection hiccup) - no action makes
       // sense without knowing which array to operate on.
       statusCell.innerHTML = `<span class="pill pill-neutral">${t("ui.rawDisks.statusRaidMemberUnknownArray")}</span>`;
     } else if (d.mounted) {
-      statusCell.innerHTML = `<span class="pill pill-ok">${t("ui.rawDisks.statusMounted")}</span> <span class="mono">${d.mount_point || ""}</span>`;
+      statusCell.innerHTML = `<span class="pill pill-ok">${t("ui.rawDisks.statusMounted")}</span> <span class="mono">${escapeHtml(d.mount_point || "")}</span>`;
       addCheckStatusButton(actions, d);
       // Unmount is offered regardless of where the disk happens to be
       // mounted - not just under /srv/ (a real report: a desktop
@@ -4189,7 +4196,7 @@ function renderNetwork(data) {
       <div>
         <dt>${t("ui.network.hostname")}</dt>
         <dd>
-          <span class="hostname-display mono">${data.hostname || "\u2013"}</span>
+          <span class="hostname-display mono">${escapeHtml(data.hostname || "\u2013")}</span>
           <button type="button" class="link-btn hostname-edit-btn">${t("ui.network.editHostnameBtn")}</button>
         </dd>
       </div>
@@ -4277,22 +4284,22 @@ function renderNetwork(data) {
   for (const iface of data.interfaces) {
     const card = document.createElement("div");
     card.className = "card";
-    const addrLines = (iface.addresses || []).map((a) => `${a.address}/${a.prefixlen}`).join("<br>");
-    const maskLines = (iface.addresses || []).map((a) => a.netmask).join("<br>");
-    const dnsLine = (iface.dns_servers || []).join(", ");
+    const addrLines = (iface.addresses || []).map((a) => escapeHtml(`${a.address}/${a.prefixlen}`)).join("<br>");
+    const maskLines = (iface.addresses || []).map((a) => escapeHtml(a.netmask)).join("<br>");
+    const dnsLine = escapeHtml((iface.dns_servers || []).join(", "));
     const typeLabel = formatIfaceType(iface.type);
     card.innerHTML = `
       <div class="card-head">
         <span class="badge ${iface.effective_up ? 'ok' : 'unknown'}"></span>
-        <span class="name mono">${iface.name}</span>
-        <span class="level">${typeLabel ? `(${typeLabel})` : ""} ${ifaceStateLabel(iface)}</span>
+        <span class="name mono">${escapeHtml(iface.name)}</span>
+        <span class="level">${typeLabel ? `(${escapeHtml(typeLabel)})` : ""} ${escapeHtml(ifaceStateLabel(iface))}</span>
       </div>
       <dl class="facts">
         <div><dt>${t("ui.network.ip")}</dt><dd class="mono">${addrLines || "\u2013"}</dd></div>
         <div><dt>${t("ui.network.netmask")}</dt><dd class="mono">${maskLines || "\u2013"}</dd></div>
-        <div><dt>${t("ui.network.gateway")}</dt><dd class="mono">${iface.gateway || "\u2013"}</dd></div>
+        <div><dt>${t("ui.network.gateway")}</dt><dd class="mono">${escapeHtml(iface.gateway || "\u2013")}</dd></div>
         <div><dt>${t("ui.network.dnsServers")}</dt><dd class="mono">${dnsLine || "\u2013"}</dd></div>
-        <div><dt>${t("ui.network.mac")}</dt><dd class="mono">${iface.mac || "\u2013"}</dd></div>
+        <div><dt>${t("ui.network.mac")}</dt><dd class="mono">${escapeHtml(iface.mac || "\u2013")}</dd></div>
       </dl>
     `;
     ifaceCards.appendChild(card);
@@ -6787,6 +6794,8 @@ function openTaskDialog(task) {
   taskEl("ssh-user").value = r && r.ssh_user ? r.ssh_user : "";
   taskEl("ssh-port").value = r && r.ssh_port ? r.ssh_port : 22;
   taskEl("ssh-key-user").value = r && r.ssh_key_user ? r.ssh_key_user : "nas-sync";
+  taskEl("shutdown-system").value = r && r.shutdown_system ? r.shutdown_system : "linux";
+  taskEl("shutdown-command").value = r && r.shutdown_command ? r.shutdown_command : "systemctl poweroff";
   taskEl("command").value = task && task.kind === "command" ? task.command : "";
   taskEl("action").value = task && task.kind === "system" ? task.action : "scrub";
   taskEl("array").value = task && task.array ? task.array : "";
@@ -6843,6 +6852,8 @@ function readTaskForm() {
         remote.ssh_user = taskEl("ssh-user").value;
         remote.ssh_port = Number(taskEl("ssh-port").value);
         remote.ssh_key_user = taskEl("ssh-key-user").value;
+        remote.shutdown_system = taskEl("shutdown-system").value;
+        remote.shutdown_command = taskEl("shutdown-command").value.trim();
       }
       body.remote = remote;
     } else if (taskEl("remote-enabled").checked) {
@@ -6856,6 +6867,8 @@ function readTaskForm() {
         remote.ssh_user = taskEl("ssh-user").value;
         remote.ssh_port = Number(taskEl("ssh-port").value);
         remote.ssh_key_user = taskEl("ssh-key-user").value;
+        remote.shutdown_system = taskEl("shutdown-system").value;
+        remote.shutdown_command = taskEl("shutdown-command").value.trim();
       }
       body.remote = remote;
     } else {
@@ -6960,6 +6973,128 @@ taskEl("ep-share-select").addEventListener("change", () => {
 });
 taskEl("remote-enabled").addEventListener("change", () => { updateTaskKindFields(); prefillTaskSshFromMount(); });
 taskEl("shutdown").addEventListener("change", updateTaskKindFields);
+
+// ---- shutdown wizard: key, install, sudo, test (POST /api/remote-power/setup) ----
+const WIZARD_SYSTEMS = {
+  omv: { user: "root", command: "systemctl poweroff", autoSudo: true },
+  truenas_scale: { user: "admin", command: "systemctl poweroff", autoSudo: false },
+  truenas_core: { user: "root", command: "shutdown -p now", autoSudo: false },
+  linux: { user: "root", command: "systemctl poweroff", autoSudo: true },
+};
+const wizEl = (id) => document.getElementById("sdw-" + id);
+const wizardDialog = document.getElementById("shutdown-wizard-dialog");
+
+taskEl("shutdown-system").addEventListener("change", () => {
+  const defaults = WIZARD_SYSTEMS[taskEl("shutdown-system").value];
+  if (!defaults) return;
+  taskEl("ssh-user").value = defaults.user;
+  taskEl("shutdown-command").value = defaults.command;
+});
+
+function taskRemoteHost() {
+  if (taskLocationMode() !== "local") return taskEl("ep-host").value.trim();
+  const m = tasksMounts.find((x) => x.id === taskEl("remote-mount").value);
+  return m ? m.host : "";
+}
+
+function wizardCurrent() {
+  return {
+    host: taskRemoteHost(),
+    port: Number(taskEl("ssh-port").value) || 22,
+    user: taskEl("ssh-user").value.trim() || "root",
+    system: taskEl("shutdown-system").value,
+    command: taskEl("shutdown-command").value.trim() || "systemctl poweroff",
+  };
+}
+
+function openShutdownWizard() {
+  const cur = wizardCurrent();
+  wizEl("target").textContent = cur.host ? `${cur.user}@${cur.host}:${cur.port}  ·  ${t("ui.tasks.system_" + cur.system)}  ·  ${cur.command}` : "";
+  wizEl("error").textContent = cur.host ? "" : t("ui.tasks.wizNeedHost");
+  wizEl("run").disabled = !cur.host;
+  wizEl("password").value = "";
+  wizEl("steps").innerHTML = "";
+  wizEl("result").textContent = "";
+  wizEl("result").classList.remove("error");
+  wizEl("manual").style.display = "none";
+  wizEl("sudo-row").style.display = WIZARD_SYSTEMS[cur.system].autoSudo && cur.user !== "root" ? "" : "none";
+  wizardDialog.showModal();
+}
+
+function renderWizardSteps(steps) {
+  const list = wizEl("steps");
+  list.innerHTML = "";
+  for (const step of steps) {
+    const li = document.createElement("li");
+    li.className = step.ok === true ? "ok" : step.ok === false ? "fail" : "skip";
+    const mark = document.createElement("span");
+    mark.className = "sdw-mark";
+    mark.textContent = step.ok === true ? "✓" : step.ok === false ? "✗" : "–";
+    li.appendChild(mark);
+    li.appendChild(document.createTextNode(t("ui.tasks.wizStep_" + step.id)));
+    const detail = step.id === "key" && step.ok ? t("ui.tasks.wizKey_" + step.detail) : step.id === "deploy" && step.ok === null ? t("ui.tasks.wizDeploySkipped") : step.detail;
+    if (detail) {
+      const d = document.createElement("span");
+      d.className = "sdw-detail";
+      d.textContent = detail;
+      li.appendChild(d);
+    }
+    list.appendChild(li);
+  }
+}
+
+async function runShutdownWizard() {
+  const cur = wizardCurrent();
+  const body = { ...cur, password: wizEl("password").value, install_sudo: wizEl("sudo").checked };
+  wizEl("password").value = "";          // the password is sent once and never kept in the page
+  wizEl("error").textContent = "";
+  wizEl("result").textContent = t("ui.tasks.wizRunning");
+  wizEl("result").classList.remove("error");
+  wizEl("manual").style.display = "none";
+  wizEl("steps").innerHTML = "";
+  wizEl("run").disabled = true;
+  try {
+    const res = await fetch("/api/remote-power/setup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await res.json();
+    if (!res.ok) {
+      wizEl("result").textContent = "";
+      wizEl("error").textContent = apiErrorMessage(data, res);
+      return;
+    }
+    renderWizardSteps(data.steps || []);
+    if (data.success) {
+      wizEl("result").textContent = t("ui.tasks.wizDone");
+      taskEl("ssh-user").value = cur.user;
+    } else {
+      wizEl("result").textContent = t("ui.tasks.wizManual");
+      wizEl("result").classList.add("error");
+    }
+    if (data.manual || (data.steps || []).some((s) => s.ok === false)) {
+      wizEl("hint").textContent = t("ui.tasks.wizHint_" + cur.system);
+      wizEl("key").value = data.public_key || "";
+      wizEl("manual").style.display = data.public_key ? "" : "none";
+    }
+  } catch (err) {
+    wizEl("result").textContent = "";
+    wizEl("error").textContent = t("msg.connectionErrorDetail", { detail: err.message });
+  } finally {
+    wizEl("run").disabled = false;
+  }
+}
+
+taskEl("wizard-btn").addEventListener("click", openShutdownWizard);
+wizEl("run").addEventListener("click", runShutdownWizard);
+wizEl("close").addEventListener("click", () => { wizEl("password").value = ""; wizardDialog.close(); });
+wizardDialog.addEventListener("close", () => { wizEl("password").value = ""; });
+wizEl("copy").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(wizEl("key").value);
+    showToast(t("ui.tasks.wizCopied"));
+  } catch (err) {
+    wizEl("key").select();
+  }
+});
+
 taskEl("remote-mount").addEventListener("change", prefillTaskSshFromMount);
 taskEl("schedule-type").addEventListener("change", updateTaskScheduleFields);
 taskEl("cancel").addEventListener("click", () => taskDialog.close());

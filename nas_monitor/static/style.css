@@ -1799,3 +1799,28 @@ span.docker-port { color: var(--text-muted); }
 
 .task-endpoint { border-left: 3px solid var(--border, rgba(127,127,127,.4)); padding-left: 12px; margin: 6px 0 10px; }
 .updates-card-head .live-select { margin-left: auto; max-width: 260px; }
+
+/* shutdown wizard */
+#shutdown-wizard-dialog { min-width: min(560px, 92vw); }
+#shutdown-wizard-dialog input[type="password"], #shutdown-wizard-dialog textarea {
+  width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px;
+  background: var(--bg-input, var(--surface, transparent)); color: inherit;
+  border: 1px solid var(--border, rgba(127,127,127,.4)); border-radius: 6px;
+}
+#shutdown-wizard-dialog textarea { font-family: monospace; font-size: 0.85em; resize: vertical; }
+.sdw-target { margin: 0.4em 0; font-weight: 600; }
+.sdw-steps { list-style: none; padding: 0; margin: 0.6em 0; }
+.sdw-steps li { padding: 0.2em 0; }
+.sdw-steps li .sdw-mark { display: inline-block; width: 1.4em; font-weight: 700; }
+.sdw-steps li.ok .sdw-mark { color: var(--ok); }
+.sdw-steps li.fail .sdw-mark { color: var(--crit); }
+.sdw-steps li.skip { opacity: 0.7; }
+.sdw-steps li .sdw-detail { display: block; margin-left: 1.4em; font-size: 0.85em; opacity: 0.8; font-family: monospace; word-break: break-word; }
+
+/* the header, the alert banners and the tab bar stay on screen while the page scrolls */
+.sticky-top { position: sticky; top: 0; z-index: 30; }
+@media (max-height: 560px) { .sticky-top { position: static; } }
+.sticky-top .top { padding-top: 14px; padding-bottom: 14px; }
+@media (max-width: 640px) { .sticky-top .top { padding-top: 10px; padding-bottom: 10px; gap: 6px; } }
+/* body must grow with the content, otherwise the sticky block's containing box ends at the first screen */
+body.dashboard-page { height: auto; min-height: 100%; }

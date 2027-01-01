@@ -230,6 +230,7 @@ class Remote:
 
     def __init__(self, monkeypatch, up=False, ready_after=0, shutdown_ok=True, goes_down=True, mount_ok=True, unmount_ok=True, key=True):
         self.events: list[str] = []
+        self.commands: list[str] = []
         self.up, self.ready_after, self.rounds = up, ready_after, 0
         self.shutdown_ok, self.goes_down, self.mount_ok, self.unmount_ok = shutdown_ok, goes_down, mount_ok, unmount_ok
         self.mounted = False
@@ -259,7 +260,8 @@ class Remote:
             self.up = True
         return ok
 
-    def ssh_shutdown(self, host, user, port, key):
+    def ssh_shutdown(self, host, user, port, key, command="systemctl poweroff"):
+        self.commands.append(command)
         self.events.append(f"shutdown:{user}@{host}:{port}:{key}")
         self.shut = self.shutdown_ok
         return (True, "") if self.shutdown_ok else (False, "Permission denied")
@@ -305,6 +307,13 @@ def test_full_cycle_wake_mount_sync_unmount_shutdown(env, monkeypatch):
     assert r.events == ["wol:aa:bb:cc:dd:ee:ff", "mount", "rsync", "unmount", "shutdown:root@nasty:22:/k"]
     run = last_run(task_id)
     assert run["status"] == "ok" and "is off - sending Wake-on-LAN" in run["output"] and "nasty is down" in run["output"]
+
+
+def test_shutdown_uses_the_configured_command(env, monkeypatch):
+    r = Remote(monkeypatch, up=False, ready_after=1)
+    task_id = remote_task(env, ssh_user="admin", shutdown_system="truenas_core", shutdown_command="shutdown -p now")
+    assert run_remote(task_id) == 0
+    assert r.commands == ["shutdown -p now"]
 
 
 def test_a_server_that_was_already_on_is_left_on(env, monkeypatch):
@@ -696,3 +705,4 @@ def test_rsync_command_asks_for_names_and_progress(env, monkeypatch):
     calls = fake_rsync_binary(env, monkeypatch)
     task_runner.run_task(rsync_task(env))
     assert "--info=name1,progress2" in calls.read_text()
+    assert "--no-inc-recursive" in calls.read_text()

@@ -8,7 +8,7 @@
   <link rel="alternate icon" href="{{ static_url('icons/favicon.ico') }}">
   <link rel="apple-touch-icon" href="{{ static_url('icons/apple-touch-icon.png') }}">
   <link rel="stylesheet" href="{{ static_url('style.css') }}">
-  <script>
+  <script nonce="{{ csp_nonce }}">
     // Runs before first paint so there's no flash of the wrong theme.
     // Respect an explicit saved choice either way; with none yet
     // (first login ever, or a browser that's never opened the
@@ -27,7 +27,8 @@
     })();
   </script>
 </head>
-<body>
+<body class="dashboard-page">
+  <div class="sticky-top" id="sticky-top">
   <header class="top">
     <div>
       <h1 id="app-title">NAS monitor</h1>
@@ -64,6 +65,7 @@
     <button type="button" class="tab-btn" data-tab="alerts" role="tab"><span data-i18n="ui.tabs.alerts">Alerty</span><span class="tab-badge" id="alerts-tab-badge" style="display:none;"></span></button>
     <button type="button" class="tab-btn" data-tab="log" role="tab" data-i18n="ui.tabs.log">Log</button>
   </nav>
+  </div>
 
   <main>
     <div class="tab-panel" data-tab="summary">
@@ -1052,6 +1054,19 @@
           <label class="inline"><input type="checkbox" id="task-shutdown" checked><span data-i18n="ui.tasks.shutdownLabel">Wyłącz serwer po zakończeniu (tylko jeśli to zadanie go obudziło)</span></label>
           <div id="task-shutdown-fields">
             <label>
+              <span class="label-text" data-i18n="ui.tasks.systemLabel">System na zdalnej maszynie</span>
+              <select id="task-shutdown-system">
+                <option value="omv" data-i18n="ui.tasks.system_omv">OpenMediaVault</option>
+                <option value="truenas_scale" data-i18n="ui.tasks.system_truenas_scale">TrueNAS SCALE</option>
+                <option value="truenas_core" data-i18n="ui.tasks.system_truenas_core">TrueNAS CORE (FreeBSD)</option>
+                <option value="linux" data-i18n="ui.tasks.system_linux" selected>Inny Linux / Unix</option>
+              </select>
+            </label>
+            <label>
+              <span class="label-text" data-i18n="ui.tasks.shutdownCommandLabel">Polecenie wyłączenia</span>
+              <input type="text" id="task-shutdown-command" autocomplete="off" spellcheck="false" value="systemctl poweroff">
+            </label>
+            <label>
               <span class="label-text" data-i18n="ui.tasks.sshUserLabel">Użytkownik SSH na serwerze</span>
               <input type="text" id="task-ssh-user" autocomplete="off" spellcheck="false" placeholder="root">
             </label>
@@ -1064,6 +1079,7 @@
               <input type="text" id="task-ssh-key-user" autocomplete="off" spellcheck="false" value="nas-sync">
             </label>
             <p class="field-hint" data-i18n="ui.tasks.sudoHint"></p>
+            <button type="button" class="link-btn" id="task-wizard-btn" data-i18n="ui.tasks.wizBtn">Kreator: klucz SSH, uprawnienia i test wyłączania...</button>
           </div>
         </div>
       </fieldset>
@@ -1111,6 +1127,33 @@
         <button type="submit" id="task-submit" class="btn-primary" data-i18n="ui.tasks.saveBtn">Zapisz</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="shutdown-wizard-dialog">
+    <h3 data-i18n="ui.tasks.wizTitle">Kreator wyłączania zdalnego serwera</h3>
+    <p class="field-hint" data-i18n="ui.tasks.wizIntro"></p>
+    <p class="sdw-target" id="sdw-target"></p>
+    <label>
+      <span class="label-text" data-i18n="ui.tasks.wizPassword">Hasło tego użytkownika na zdalnym serwerze (jednorazowo)</span>
+      <input type="password" id="sdw-password" autocomplete="new-password" spellcheck="false">
+    </label>
+    <p class="field-hint" data-i18n="ui.tasks.wizPasswordHint"></p>
+    <label class="inline" id="sdw-sudo-row"><input type="checkbox" id="sdw-sudo" checked><span data-i18n="ui.tasks.wizInstallSudo">Ustaw na serwerze regułę sudo tylko dla polecenia wyłączenia</span></label>
+    <p class="field-hint error" id="sdw-error"></p>
+    <ul class="sdw-steps" id="sdw-steps"></ul>
+    <p class="field-hint" id="sdw-result"></p>
+    <div id="sdw-manual" style="display:none">
+      <p class="field-hint" id="sdw-hint"></p>
+      <label>
+        <span class="label-text" data-i18n="ui.tasks.wizKeyLabel">Klucz publiczny do wklejenia na serwerze</span>
+        <textarea id="sdw-key" rows="3" readonly spellcheck="false"></textarea>
+      </label>
+      <button type="button" class="link-btn" id="sdw-copy" data-i18n="ui.tasks.wizCopy">Kopiuj klucz</button>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" id="sdw-close" data-i18n="ui.tasks.closeBtn">Zamknij</button>
+      <button type="button" id="sdw-run" class="btn-primary" data-i18n="ui.tasks.wizRun">Skonfiguruj i przetestuj</button>
+    </div>
   </dialog>
 
   <dialog id="path-picker-dialog">

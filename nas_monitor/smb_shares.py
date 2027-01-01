@@ -317,7 +317,8 @@ def _render_managed_shares(shares: list[dict[str, Any]]) -> str:
         lines.append(f"[{s.get('display_name') or s['name']}]")
         lines.append(f"   path = {s['path']}")
         if s.get("comment"):
-            lines.append(f"   comment = {s['comment']}")
+            # one line only: a newline here would let a comment smuggle in further smb.conf options
+            lines.append("   comment = " + re.sub(r"[\x00-\x1f\x7f]+", " ", str(s["comment"])).strip()[:200])
         # Always writable at the share level - per-user restriction to
         # read-only happens via "read list" below, which lets RW and RO
         # users coexist on the same share (OMV-style per-user access).

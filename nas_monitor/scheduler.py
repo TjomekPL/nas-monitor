@@ -32,7 +32,7 @@ import sys
 import threading
 from typing import Any
 
-from nas_monitor import errors, remote_mounts, remote_power, state_store, system_tools
+from nas_monitor import errors, remote_mounts, remote_power, shutdown_setup, state_store, system_tools
 
 CONFIG_FILE = "tasks.json"
 RUN_FILE_PREFIX = "task_run_"
@@ -194,7 +194,14 @@ def _validate_wake(raw: dict[str, Any], defaults: dict[str, Any]) -> tuple[dict[
         key_user = raw.get("ssh_key_user", defaults.get("ssh_key_user", remote_mounts.DEFAULT_SSH_KEY_USER))
         if not isinstance(key_user, str) or not _SSH_USER_RE.match(key_user):
             return None, _bad(result, "remote.ssh_key_user")
-        out.update({"ssh_user": user, "ssh_port": port, "ssh_key_user": key_user})
+        command = raw.get("shutdown_command", defaults.get("shutdown_command", shutdown_setup.DEFAULT_COMMAND))
+        if not shutdown_setup.valid_command(command):
+            return None, _bad(result, "remote.shutdown_command")
+        system = raw.get("shutdown_system", defaults.get("shutdown_system", "linux"))
+        if system not in shutdown_setup.SYSTEMS:
+            return None, _bad(result, "remote.shutdown_system")
+        out.update({"ssh_user": user, "ssh_port": port, "ssh_key_user": key_user,
+                    "shutdown_command": command, "shutdown_system": system})
     return out, None
 
 

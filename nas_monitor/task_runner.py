@@ -198,7 +198,10 @@ def rsync_command(task: dict[str, Any]) -> list[str]:
     dest_smb = (dest_mount and dest_mount["protocol"] == "smb") or task.get("_dest_protocol") == "smb"
     flags = RSYNC_PERMISSIVE_FLAGS if dest_smb else RSYNC_FULL_FLAGS
     rsync = system_tools.find_binary("rsync") or "rsync"
-    cmd = [rsync, *flags, "--partial", "--human-readable", "--stats", "--info=name1,progress2"]
+    # --no-inc-recursive: scan the whole tree first, so the overall percentage of
+    # --info=progress2 is computed against the real total (with incremental
+    # recursion the total grows while scanning and the percentage is wrong).
+    cmd = [rsync, *flags, "--partial", "--human-readable", "--stats", "--info=name1,progress2", "--no-inc-recursive"]
     if task.get("delete"):
         cmd.append("--delete")
     for pattern in task.get("excludes", []):
@@ -401,7 +404,8 @@ class RemoteRoutine:
             self.log.add(f"account {self.cfg['ssh_key_user']} has no SSH key - cannot shut {host} down")
             return "shutdown_failed"
         self.log.add(f"shutting {host} down over SSH as {self.cfg['ssh_user']}")
-        ok, detail = remote_power.ssh_shutdown(host, self.cfg["ssh_user"], self.cfg["ssh_port"], key)
+        ok, detail = remote_power.ssh_shutdown(host, self.cfg["ssh_user"], self.cfg["ssh_port"], key,
+                                               self.cfg.get("shutdown_command", "systemctl poweroff"))
         if not ok:
             self.log.add("shutdown command failed: " + detail)
             return "shutdown_failed"

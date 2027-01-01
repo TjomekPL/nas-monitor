@@ -12,13 +12,15 @@ dashboard is showing.
 from __future__ import annotations
 
 import os
+import secrets
 from datetime import timedelta
 
-from flask import Flask, Response, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, Response, g, jsonify, redirect, render_template, request, session, url_for
+from flask.sessions import SecureCookieSessionInterface
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, disk_labels, layout, raid_mutate, system_update, state_store, config_backup, quota, errors, docker_manage, alerts, health_schedule, glances_api, remote_mounts, scheduler, fs_browse
+from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, disk_labels, layout, raid_mutate, system_update, state_store, config_backup, quota, errors, docker_manage, alerts, health_schedule, glances_api, remote_mounts, scheduler, fs_browse, shutdown_setup
 
 # Every account that gets SMB access lands here by default - removable
 # afterward like any other group (just uncheck it in the edit form).
@@ -47,6 +49,48 @@ app.secret_key = auth.get_or_create_secret_key()
 # POST (the only way any state-changing endpoint in this app is ever
 # reached) - since Lax only forwards cookies on top-level GET navigation.
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+
+
+class _SecureWhenHttpsSessionInterface(SecureCookieSessionInterface):
+    """The Secure flag is set whenever the request came in over HTTPS (nginx tells us through
+    X-Forwarded-Proto). Not forced: the documented fallback without nginx is plain HTTP, where a
+    Secure cookie would never come back and nobody could log in."""
+
+    def get_cookie_secure(self, app):
+        return request.is_secure
+
+
+app.session_interface = _SecureWhenHttpsSessionInterface()
+
+
+@app.before_request
+def _csp_nonce():
+    g.csp_nonce = secrets.token_urlsafe(16)
+
+
+@app.context_processor
+def _inject_csp_nonce():
+    return {"csp_nonce": getattr(g, "csp_nonce", "")}
+
+
+@app.after_request
+def _security_headers(response):
+    """Clickjacking, MIME sniffing, referrer leaks and script injection limits for every response."""
+    nonce = getattr(g, "csp_nonce", "")
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if not request.path.startswith("/glances/"):
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            f"default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+    if request.path.startswith("/api/") or request.endpoint in ("dashboard", "login"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
 network_mutate.check_and_recover_on_startup()
 
 
@@ -136,20 +180,37 @@ def csrf_origin_check():
     return ("Forbidden", 403)
 
 
+_LOOPBACK_ADDRS = ("127.0.0.1", "::1")
+
+
+def _login_gate_closed():
+    kind = "auth.credentials_unreadable" if auth.credentials_status() == "unreadable" else "auth.setup_required"
+    if request.path.startswith("/api/"):
+        return jsonify({"success": False, "error_code": kind, "error_context": {}}), 503
+    return Response("The dashboard login is not usable (%s). On the NAS run: sudo /opt/nas-monitor/reset-admin-password.sh\n" % kind,
+                    503, mimetype="text/plain")
+
+
 @app.before_request
 def require_login():
     if not auth.auth_enabled():
         return None
-    if not auth.is_configured():
-        # Setup never ran (e.g. install.sh's prompt was skipped) - don't
-        # lock the admin out of a tool that has no configured way to log
-        # into yet. Once credentials exist, this branch stops applying.
-        return None
+    status = auth.credentials_status()
+    if status != "ok":
+        # Fail closed. "unreadable" (a damaged credentials file) must never switch the login off, and
+        # before the first setup the panel is only usable from the NAS itself, never from the network.
+        if request.endpoint in ("static", "glances_api_route"):
+            return None
+        if status == "missing" and (request.remote_addr or "") in _LOOPBACK_ADDRS:
+            return None
+        if request.endpoint == "login" and request.method == "GET":
+            return None
+        return _login_gate_closed()
     if request.endpoint in ("login", "static", "glances_api_route"):
         # glances_api_route has its own gate (dedicated nginx listener +
         # enabled switch + optional password) - see glances_api.check_access.
         return None
-    if session.get("authenticated"):
+    if session.get("authenticated") and session.get("epoch", "") == auth.session_epoch():
         return None
     if request.path.startswith("/api/"):
         return jsonify({"success": False, "error_code": "auth.login_required", "error_context": {}}), 401
@@ -180,6 +241,7 @@ def login():
     session.clear()
     session["authenticated"] = True
     session["username"] = username
+    session["epoch"] = auth.session_epoch()
     duration = auth.get_session_duration_minutes()
     if duration is not None:
         session.permanent = True
@@ -225,6 +287,7 @@ def api_auth_change_password():
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
 
     oplog.log_event("auth", "change_password", "success", params={})
+    session["epoch"] = auth.session_epoch()     # this browser stays signed in, every other session ends
     return jsonify({"success": True})
 
 
@@ -1527,6 +1590,25 @@ def api_ssh_keys_deploy(username):
         return jsonify({"success": False, "error_code": result["error_code"], "error_context": result["error_context"]}), 400
     oplog.log_event("certs", "deploy", "success", params={"username": username, "target": target})
     return jsonify({"success": True})
+
+
+@app.route("/api/remote-power/setup", methods=["POST"])
+def api_remote_power_setup():
+    """Wizard for "shut the remote server down afterwards": key, install, sudo, test.
+    The one-time password is used for this request only and is never logged."""
+    data = _json_body()
+    port = data.get("port", 22)
+    password = data.get("password") if isinstance(data.get("password"), str) else ""
+    host = _field(data, "host")
+    result = shutdown_setup.setup(
+        host=host, port=port if isinstance(port, int) and not isinstance(port, bool) else 0,
+        user=_field(data, "user"), system=_field(data, "system"),
+        command=_field(data, "command") or shutdown_setup.DEFAULT_COMMAND,
+        password=password, install_sudo=data.get("install_sudo") is not False)
+    if result.get("error_code"):
+        return jsonify(result), 400
+    oplog.log_event("certs", "shutdown_setup", "success" if result["success"] else "failure", params={"target": host})
+    return jsonify(result)
 
 
 @app.route("/api/ssh-keys/<username>/delete", methods=["POST"])
