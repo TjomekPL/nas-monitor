@@ -6421,8 +6421,11 @@ remoteEl("share-select").addEventListener("change", () => {
   remoteEl("path").value = value;
   if (!remoteEl("name").value.trim()) {
     const base = value.replace(/^\/+/, "").split("/").pop();
-    const host = remoteEl("host").value.trim().split(".")[0];
-    remoteEl("name").value = `${host}-${base}`.slice(0, 40);
+    const fullHost = remoteEl("host").value.trim();
+    // an IP address says nothing as a name prefix; a host name's first label does
+    const isIp = /^\d{1,3}(\.\d{1,3}){3}$/.test(fullHost) || fullHost.includes(":");
+    const host = isIp ? "" : fullHost.split(".")[0];
+    remoteEl("name").value = (host ? `${host}-${base}` : base).slice(0, 40);
     remoteEl("name").dispatchEvent(new Event("input"));
   }
 });
@@ -6471,7 +6474,7 @@ let tasksMounts = [];
 let taskEditingId = null;
 
 async function loadTasks() {
-  if (taskDialog.open || taskHistoryDialog.open) return;
+  if (taskDialog.open || taskHistoryDialog.open || pathPicker.open) return;
   try {
     const res = await fetch("/api/tasks");
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -6488,6 +6491,7 @@ function pad2(n) { return String(n).padStart(2, "0"); }
 
 function taskScheduleText(s) {
   const time = `${pad2(s.hour ?? 0)}:${pad2(s.minute ?? 0)}`;
+  if (s.type === "once") return t("ui.tasks.sched.once", { date: s.date, time });
   if (s.type === "hourly") return t("ui.tasks.sched.hourly", { minute: pad2(s.minute) });
   if (s.type === "daily") return t("ui.tasks.sched.daily", { time });
   if (s.type === "weekly") return t("ui.tasks.sched.weekly", { day: t("ui.tasks.wd" + s.weekday), time });
@@ -6536,7 +6540,8 @@ function renderTasks() {
     if (!task.enabled) {
       const tag = document.createElement("span");
       tag.className = "sub";
-      tag.textContent = " \u00b7 " + t("ui.tasks.disabledTag");
+      const spent = task.schedule.type === "once" && task.last_run;
+      tag.textContent = " \u00b7 " + t(spent ? "ui.tasks.onceDoneTag" : "ui.tasks.disabledTag");
       nameTd.appendChild(tag);
     }
     const what = document.createElement("div");
@@ -6665,6 +6670,11 @@ function updateTaskKindFields() {
 
 function updateTaskScheduleFields() {
   const type = taskEl("schedule-type").value;
+  taskEl("date-row").style.display = type === "once" ? "" : "none";
+  if (type === "once" && !taskEl("date").value) {
+    const d = new Date(Date.now() + 86400000);
+    taskEl("date").value = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  }
   taskEl("weekday-row").style.display = type === "weekly" ? "" : "none";
   taskEl("day-row").style.display = type === "monthly" ? "" : "none";
   taskEl("time-row").style.display = type === "hourly" ? "none" : "";
@@ -6713,6 +6723,7 @@ function openTaskDialog(task) {
   taskEl("minute").value = s.minute ?? 0;
   taskEl("weekday").value = s.weekday ?? 0;
   taskEl("day").value = s.day ?? 1;
+  taskEl("date").value = s.date || "";
   taskEl("timeout").value = task ? task.timeout_minutes : TASK_DEFAULT_TIMEOUT.rsync;
   taskEl("source").value = task && task.kind === "rsync" ? task.source : "";
   taskEl("dest").value = task && task.kind === "rsync" ? task.dest : "";
@@ -6747,6 +6758,7 @@ function readTaskForm() {
     const [h, m] = (taskEl("time").value || "00:00").split(":");
     schedule.hour = Number(h);
     schedule.minute = Number(m);
+    if (type === "once") schedule.date = taskEl("date").value;
     if (type === "weekly") schedule.weekday = Number(taskEl("weekday").value);
     if (type === "monthly") schedule.day = Number(taskEl("day").value);
   }
@@ -6836,6 +6848,94 @@ taskForm.addEventListener("submit", async (event) => {
   } finally {
     taskSubmit.disabled = false;
   }
+});
+
+// ---- Directory picker (rsync source / destination) ----------------------------
+
+const pathPicker = document.getElementById("path-picker-dialog");
+let pickerTarget = null;
+let pickerCurrent = "/";
+
+function pickerShortcutButton(label, path, title) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "link-btn";
+  b.textContent = label;
+  if (title) b.title = title;
+  b.addEventListener("click", () => pickerLoad(path));
+  return b;
+}
+
+async function pickerLoad(path) {
+  const err = document.getElementById("picker-error");
+  const warn = document.getElementById("picker-warn");
+  const note = document.getElementById("picker-note");
+  err.textContent = "";
+  try {
+    const res = await fetch("/api/fs/browse?path=" + encodeURIComponent(path));
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      err.textContent = apiErrorMessage(data, res);
+      return false;
+    }
+    pickerCurrent = data.path;
+    document.getElementById("picker-path").value = data.path;
+    warn.textContent = data.remote && !data.remote.mounted ? t("ui.tasks.pickerRemoteDown", { name: data.remote.name }) : "";
+    note.textContent = data.truncated ? t("ui.tasks.pickerTruncated", { count: data.dirs.length }) : "";
+    const list = document.getElementById("picker-list");
+    list.innerHTML = "";
+    const addRow = (label, target, cls) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "picker-row" + (cls ? " " + cls : "");
+      b.textContent = label;
+      b.addEventListener("click", () => pickerLoad(target));
+      list.appendChild(b);
+    };
+    if (data.parent !== null) addRow(t("ui.tasks.pickerUp"), data.parent, "up");
+    for (const d of data.dirs) addRow("\ud83d\udcc1 " + d.name, d.path);
+    if (!data.dirs.length) {
+      const empty = document.createElement("p");
+      empty.className = "field-hint";
+      empty.textContent = t("ui.tasks.pickerEmpty");
+      list.appendChild(empty);
+    }
+    return true;
+  } catch (e) {
+    err.textContent = t("msg.connectionErrorDetail", { detail: e.message });
+    return false;
+  }
+}
+
+async function openPathPicker(inputId) {
+  pickerTarget = taskEl(inputId);
+  const shortcuts = document.getElementById("picker-shortcuts");
+  shortcuts.innerHTML = "";
+  shortcuts.appendChild(pickerShortcutButton("/srv", "/srv"));
+  shortcuts.appendChild(pickerShortcutButton("/mnt", "/mnt"));
+  shortcuts.appendChild(pickerShortcutButton("/", "/"));
+  for (const m of tasksMounts) shortcuts.appendChild(pickerShortcutButton(m.name, m.mountpoint, m.mountpoint));
+  document.getElementById("picker-error").textContent = "";
+  // start at the typed path, walking up to the nearest folder that exists
+  let start = (pickerTarget.value || "").trim() || "/srv";
+  pathPicker.showModal();
+  while (!(await pickerLoad(start)) && start !== "/") {
+    start = start.replace(/\/[^/]*\/?$/, "") || "/";
+  }
+  document.getElementById("picker-error").textContent = "";
+}
+
+taskEl("source-browse").addEventListener("click", () => openPathPicker("source"));
+taskEl("dest-browse").addEventListener("click", () => openPathPicker("dest"));
+document.getElementById("picker-open").addEventListener("click", () => pickerLoad(document.getElementById("picker-path").value.trim() || "/"));
+document.getElementById("picker-path").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); pickerLoad(e.target.value.trim() || "/"); }
+});
+document.getElementById("picker-cancel").addEventListener("click", () => pathPicker.close());
+document.getElementById("picker-select").addEventListener("click", () => {
+  pickerTarget.value = pickerCurrent;
+  pathPicker.close();
+  pickerTarget.dispatchEvent(new Event("input"));
 });
 
 // ---- Homarr integration (Glances-compatible API) ------------------------

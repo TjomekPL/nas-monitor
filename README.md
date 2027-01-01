@@ -262,13 +262,15 @@ konta z zakładki Certyfikaty, bez haseł).
 
 ### Zadania (harmonogram)
 
-Zakładka **Zadania** uruchamia rzeczy według harmonogramu: co godzinę,
+Zakładka **Zadania** uruchamia rzeczy według harmonogramu: jednorazowo
+(wybrana data i godzina, po wykonaniu zadanie samo się wyłącza), co godzinę,
 codziennie, co tydzień albo co miesiąc (godzina i minuta do wyboru). Każde
 zadanie to osobny timer systemd (`nas-monitor-task-<id>.timer`), więc działa
 niezależnie od panelu, a zaległe uruchomienie (NAS był wyłączony o zadanej
 porze) odpala się po starcie. Rodzaje zadań:
 
-- **Kopiowanie rsync** - źródło i cel to katalogi; opcjonalnie lustro
+- **Kopiowanie rsync** - źródło i cel to katalogi (wybierasz je przyciskiem
+  **Przeglądaj...**, bez wpisywania ścieżek); opcjonalnie lustro
   (usuwanie w celu tego, czego nie ma w źródle), wykluczenia. Zabezpieczenia:
   odrzucany jest cel w katalogach systemowych, źródło i cel nie mogą na siebie
   zachodzić, pusty katalog źródłowy przy lustrze jest odrzucany, a ścieżka
@@ -480,6 +482,7 @@ nas_monitor/
   remote_mounts.py           - zdalne dyski SMB/NFS/SSHFS (fstab, poświadczenia, alert)
   scheduler.py               - zadania: walidacja, timery/usługi systemd, historia, alert
   task_runner.py             - wykonawca zadania (rsync, system, polecenie, cykl WOL)
+  fs_browse.py               - lista podkatalogów dla okna „Przeglądaj...”
   remote_power.py            - Wake-on-LAN, sprawdzanie hosta, wyłączanie przez SSH
   oplog.py                - log operacji
   auth.py                   - konto administratora (poziom aplikacji): hasło, sesje

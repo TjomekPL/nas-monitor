@@ -546,3 +546,21 @@ def test_ssh_shutdown_results(monkeypatch, code, err, ok):
     monkeypatch.setattr(remote_power.system_tools, "find_binary", lambda n: "/usr/bin/ssh")
     monkeypatch.setattr(remote_power.system_tools, "run", lambda cmd, **k: (code, "", err))
     assert remote_power.ssh_shutdown("h", "root", 22, "/k")[0] is ok
+
+
+def test_a_one_off_task_switches_itself_off_after_its_run(env):
+    import datetime
+    t = datetime.datetime.now() - datetime.timedelta(minutes=2)
+    task_id = add({"name": "once", "kind": "command", "command": "echo done",
+                   "schedule": {"type": "once", "date": t.strftime("%Y-%m-%d"), "hour": t.hour, "minute": t.minute}})
+    assert task_runner.run_task(task_id) == 0
+    assert scheduler.get_task(task_id)["enabled"] is False and last_run(task_id)["status"] == "ok"
+
+
+def test_a_one_off_task_run_early_by_hand_stays_armed(env):
+    import datetime
+    t = datetime.datetime.now() + datetime.timedelta(days=2)
+    task_id = add({"name": "once", "kind": "command", "command": "true",
+                   "schedule": {"type": "once", "date": t.strftime("%Y-%m-%d"), "hour": t.hour, "minute": t.minute}})
+    task_runner.run_task(task_id)
+    assert scheduler.get_task(task_id)["enabled"] is True

@@ -878,11 +878,16 @@
         <label>
           <span class="label-text" data-i18n="ui.tasks.scheduleTypeLabel">Powtarzaj</span>
           <select id="task-schedule-type">
+            <option value="once" data-i18n="ui.tasks.scheduleType.once">Jednorazowo (bez powtórek)</option>
             <option value="hourly" data-i18n="ui.tasks.scheduleType.hourly">Co godzinę</option>
             <option value="daily" data-i18n="ui.tasks.scheduleType.daily">Codziennie</option>
             <option value="weekly" data-i18n="ui.tasks.scheduleType.weekly">Co tydzień</option>
             <option value="monthly" data-i18n="ui.tasks.scheduleType.monthly">Co miesiąc</option>
           </select>
+        </label>
+        <label id="task-date-row">
+          <span class="label-text" data-i18n="ui.tasks.dateLabel">Data</span>
+          <input type="date" id="task-date">
         </label>
         <label id="task-weekday-row">
           <span class="label-text" data-i18n="ui.tasks.weekdayLabel">Dzień tygodnia</span>
@@ -916,13 +921,20 @@
 
       <fieldset id="task-rsync-fields">
         <legend data-i18n="ui.tasks.kind.rsync">Kopiowanie (rsync)</legend>
+        <p class="field-hint" data-i18n="ui.tasks.rsyncExplain"></p>
         <label>
           <span class="label-text" data-i18n="ui.tasks.sourceLabel">Źródło (katalog)</span>
-          <input type="text" id="task-source" autocomplete="off" spellcheck="false" placeholder="/srv/dane">
+          <span class="path-row">
+            <input type="text" id="task-source" autocomplete="off" spellcheck="false" placeholder="/srv/dane">
+            <button type="button" class="link-btn" id="task-source-browse" data-i18n="ui.tasks.browseBtn">Przeglądaj...</button>
+          </span>
         </label>
         <label>
           <span class="label-text" data-i18n="ui.tasks.destLabel">Cel (katalog)</span>
-          <input type="text" id="task-dest" autocomplete="off" spellcheck="false" placeholder="/mnt/nasty/dane">
+          <span class="path-row">
+            <input type="text" id="task-dest" autocomplete="off" spellcheck="false" placeholder="/mnt/nasty/dane">
+            <button type="button" class="link-btn" id="task-dest-browse" data-i18n="ui.tasks.browseBtn">Przeglądaj...</button>
+          </span>
         </label>
         <label class="inline"><input type="checkbox" id="task-delete"><span data-i18n="ui.tasks.deleteLabel">Lustro: usuwaj w celu pliki, których nie ma w źródle</span></label>
         <p class="field-hint" data-i18n="ui.tasks.deleteHint"></p>
@@ -1009,6 +1021,23 @@
         <button type="submit" id="task-submit" class="btn-primary" data-i18n="ui.tasks.saveBtn">Zapisz</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="path-picker-dialog">
+    <h3 data-i18n="ui.tasks.pickerTitle">Wybierz katalog</h3>
+    <div class="picker-shortcuts" id="picker-shortcuts"></div>
+    <div class="path-row">
+      <input type="text" id="picker-path" autocomplete="off" spellcheck="false">
+      <button type="button" class="link-btn" id="picker-open" data-i18n="ui.tasks.pickerOpen">Otwórz</button>
+    </div>
+    <p class="field-hint error" id="picker-error"></p>
+    <p class="field-hint warn" id="picker-warn"></p>
+    <div id="picker-list" class="picker-list"></div>
+    <p class="field-hint" id="picker-note"></p>
+    <div class="dialog-actions">
+      <button type="button" id="picker-cancel" data-i18n="ui.tasks.cancelBtn">Anuluj</button>
+      <button type="button" id="picker-select" class="btn-primary" data-i18n="ui.tasks.pickerSelect">Wybierz ten katalog</button>
+    </div>
   </dialog>
 
   <dialog id="task-history-dialog">

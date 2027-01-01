@@ -1779,3 +1779,20 @@ span.docker-port { color: var(--text-muted); }
 #remote-browse-block { margin: 4px 0 12px; }
 #remote-browse-block .field-hint.error { color: var(--crit, #e5534b); }
 #remote-dialog hr { margin: 10px 0; }
+
+.path-row { display: flex; gap: 8px; align-items: center; }
+.path-row input { flex: 1; min-width: 0; }
+.picker-shortcuts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 10px; }
+.picker-list { max-height: 320px; overflow-y: auto; border: 1px solid var(--border, rgba(127,127,127,.4)); border-radius: 6px; margin: 8px 0; }
+.picker-row { display: block; width: 100%; text-align: left; padding: 8px 12px; background: none; border: 0; border-bottom: 1px solid var(--border, rgba(127,127,127,.2)); color: inherit; font: inherit; cursor: pointer; }
+.picker-row:hover { background: rgba(127,127,127,.15); }
+.picker-row.up { opacity: .75; }
+#path-picker-dialog { min-width: min(560px, 92vw); }
+.field-hint.error { color: var(--crit, #e5534b); }
+.field-hint.warn { color: var(--warn, #d29922); }
+#task-dialog input[type="date"], #path-picker-dialog input[type="text"] {
+  width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px;
+  background: var(--bg-input, var(--surface, transparent)); color: inherit;
+  border: 1px solid var(--border, rgba(127,127,127,.4)); border-radius: 6px;
+}
+#path-picker-dialog .path-row input[type="text"] { width: auto; }

@@ -416,3 +416,66 @@ def test_a_remote_mount_used_by_a_task_cannot_be_deleted(client, env, mount, mon
     assert r.status_code == 400 and r.get_json()["error_code"] == "remote_mounts.used_by_tasks"
     assert r.get_json()["error_context"]["tasks"] == "Nightly copy"
     assert remote_mounts.get_mount("aabbccddeeff") is not None
+
+
+# --------------------------------------------------------------------------
+# one-off tasks
+# --------------------------------------------------------------------------
+
+import datetime as _dt
+
+
+def _when(minutes):
+    t = _dt.datetime.now() + _dt.timedelta(minutes=minutes)
+    return {"type": "once", "date": t.strftime("%Y-%m-%d"), "hour": t.hour, "minute": t.minute}
+
+
+def _once_task(**extra):
+    return {"name": "jednorazowe", "kind": "command", "command": "true", "schedule": _when(120), **extra}
+
+
+def test_once_calendar_string_is_an_absolute_date():
+    assert scheduler.on_calendar({"type": "once", "date": "2027-03-05", "hour": 2, "minute": 7}) == "2027-03-05 02:07:00"
+
+
+@pytest.mark.parametrize("bad", ["2027-02-30", "05-03-2027", "2027-3-5", "", None, 5, "2027-13-01"])
+def test_once_date_must_be_a_real_iso_date(bad, env):
+    res = scheduler.create(_once_task(schedule={"type": "once", "date": bad, "hour": 2, "minute": 0}))
+    assert not res["success"] and res["error_code"] == "tasks.invalid_value"
+
+
+def test_once_in_the_past_is_refused_while_enabled(env):
+    past = _when(-120)
+    res = scheduler.create(_once_task(schedule=past))
+    assert not res["success"] and res["error_code"] == "tasks.once_in_past"
+    assert scheduler.create(_once_task(schedule=past, enabled=False))["success"]
+
+
+def test_once_is_created_with_a_dated_timer(env):
+    res = scheduler.create(_once_task())
+    assert res["success"]
+    task = scheduler._load()[0]
+    assert scheduler.timer_text(task).count("OnCalendar=" + scheduler.on_calendar(task["schedule"])) == 1
+
+
+def test_finish_once_switches_off_only_when_due(env, monkeypatch):
+    scheduler.create(_once_task())
+    task_id = scheduler._load()[0]["id"]
+    scheduler.finish_once(task_id)          # "run now" long before the set time
+    assert scheduler.get_task(task_id)["enabled"] is True
+    rec = scheduler.get_task(task_id)
+    rec["schedule"] = _when(-5)
+    state_store.save(scheduler.CONFIG_FILE, {"tasks": [rec]})
+    scheduler.finish_once(task_id)
+    assert scheduler.get_task(task_id)["enabled"] is False
+
+
+def test_failure_of_a_spent_once_task_still_alerts(env):
+    scheduler.create(_once_task(enabled=False, schedule=_when(-30)))
+    task_id = scheduler._load()[0]["id"]
+    state_store.save(scheduler.run_file(task_id), {"runs": [{"status": "failed", "reason": "command_failed", "output": ""}]})
+    assert [f["name"] for f in scheduler.failed_tasks()] == ["jednorazowe"]
+    scheduler.create({**_once_task(), "name": "zwykle", "schedule": {"type": "daily", "hour": 1, "minute": 0}, "enabled": False})
+    other = [t for t in scheduler._load() if t["name"] == "zwykle"][0]["id"]
+    state_store.save(scheduler.run_file(other), {"runs": [{"status": "failed", "reason": "x", "output": ""}]})
+    assert [f["name"] for f in scheduler.failed_tasks()] == ["jednorazowe"]

@@ -391,6 +391,7 @@ def run_task(task_id: str, sleep: Callable[[float], None] = time.sleep, clock: C
     def finish_before_reboot() -> None:
         finished_early["done"] = True
         _append_run(task_id, {**base, "finished": _now_iso(), "status": "ok", "reason": "", "output": log.tail()})
+        scheduler.finish_once(task_id)  # the reboot ends this process: switch a one-off task off first
 
     try:
         if task["kind"] == "rsync":
@@ -432,6 +433,7 @@ def run_task(task_id: str, sleep: Callable[[float], None] = time.sleep, clock: C
             _append_run(task_id, {**base, "finished": _now_iso(), "status": status, "reason": reason, "output": log.tail()})
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
         os.close(lock_fd)
+    scheduler.finish_once(task_id)
     return 0 if status == "ok" else 1
 
 

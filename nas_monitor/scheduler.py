@@ -24,6 +24,7 @@ runs, output tail included). A failed last run raises an alert
 
 from __future__ import annotations
 
+import datetime
 import os
 import re
 import secrets
@@ -42,7 +43,7 @@ MAX_RUNS = 20
 OUTPUT_TAIL_CHARS = 8000
 
 KINDS = ("rsync", "command", "system")
-SCHEDULE_TYPES = ("hourly", "daily", "weekly", "monthly")
+SCHEDULE_TYPES = ("once", "hourly", "daily", "weekly", "monthly")
 SYSTEM_ACTIONS = ("scrub", "smart_test", "reboot")
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 DEFAULT_TIMEOUT_MINUTES = {"rsync": 720, "command": 60, "system": 10}
@@ -137,6 +138,15 @@ def _validate_schedule(raw: Any) -> tuple[dict[str, Any] | None, str | None]:
     if minute is None:
         return None, "schedule.minute"
     out: dict[str, Any] = {"type": kind, "minute": minute}
+    if kind == "once":
+        date = raw.get("date")
+        try:
+            if not isinstance(date, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+                raise ValueError
+            datetime.date.fromisoformat(date)
+        except ValueError:
+            return None, "schedule.date"
+        out["date"] = date
     if kind != "hourly":
         hour = _int_in(raw.get("hour"), 0, 23)
         if hour is None:
@@ -219,6 +229,8 @@ def _validate(data: dict[str, Any], existing: dict[str, Any] | None, others: lis
     if schedule is None:
         return None, _bad(result, bad or "schedule")
     rec["schedule"] = schedule
+    if enabled and schedule["type"] == "once" and once_due(schedule) <= datetime.datetime.now():
+        return None, errors.fail(result, "tasks.once_in_past")
 
     timeout = _int_in(pick("timeout_minutes", DEFAULT_TIMEOUT_MINUTES[kind]), 1, MAX_TIMEOUT_MINUTES)
     if timeout is None:
@@ -283,11 +295,29 @@ def on_calendar(schedule: dict[str, Any]) -> str:
     if schedule["type"] == "hourly":
         return f"*-*-* *:{minute}:00"
     clock = f"{schedule['hour']:02d}:{minute}:00"
+    if schedule["type"] == "once":
+        return f"{schedule['date']} {clock}"
     if schedule["type"] == "daily":
         return f"*-*-* {clock}"
     if schedule["type"] == "weekly":
         return f"{WEEKDAYS[schedule['weekday']]} *-*-* {clock}"
     return f"*-*-{schedule['day']:02d} {clock}"
+
+
+def once_due(schedule: dict[str, Any]) -> datetime.datetime:
+    """Local date and time a one-off schedule is set for."""
+    return datetime.datetime.fromisoformat(f"{schedule['date']}T{schedule['hour']:02d}:{schedule['minute']:02d}:00")
+
+
+def finish_once(task_id: str) -> None:
+    """A one-off task is spent once its time has come: switch it off so the
+    timer is gone and it is not offered as "next run" any more. A manual
+    "run now" before the set time leaves it armed."""
+    task = get_task(task_id)
+    if not task or task["schedule"]["type"] != "once" or not task.get("enabled", True):
+        return
+    if once_due(task["schedule"]) <= datetime.datetime.now() + datetime.timedelta(minutes=1):
+        update(task_id, {"enabled": False})
 
 
 def unit_names(task_id: str) -> tuple[str, str]:
@@ -535,7 +565,8 @@ def failed_tasks() -> list[dict[str, Any]]:
     """Enabled tasks whose latest run did not succeed - for the alert engine."""
     out = []
     for task in _load():
-        if not task.get("enabled", True):
+        # a finished one-off task is switched off but its failure still counts
+        if not task.get("enabled", True) and task["schedule"]["type"] != "once":
             continue
         runs = load_runs(task["id"])
         if not runs:

@@ -18,7 +18,7 @@ from flask import Flask, Response, jsonify, redirect, render_template, request, 
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, disk_labels, layout, raid_mutate, system_update, state_store, config_backup, quota, errors, docker_manage, alerts, health_schedule, glances_api, remote_mounts, scheduler
+from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, disk_labels, layout, raid_mutate, system_update, state_store, config_backup, quota, errors, docker_manage, alerts, health_schedule, glances_api, remote_mounts, scheduler, fs_browse
 
 # Every account that gets SMB access lands here by default - removable
 # afterward like any other group (just uncheck it in the edit form).
@@ -1052,6 +1052,14 @@ def api_remote_mounts_create():
     data = _json_body()
     result = remote_mounts.create(data)
     return _remote_mounts_respond(result, "create", {"name": str(data.get("name", ""))[:40]})
+
+
+@app.route("/api/fs/browse")
+def api_fs_browse():
+    result = fs_browse.browse(request.args.get("path", "/"))
+    if not result["success"]:
+        return _fail_json(result)
+    return jsonify(result)
 
 
 @app.route("/api/remote-mounts/discover", methods=["POST"])
