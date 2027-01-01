@@ -204,6 +204,11 @@ filtrowanie po zakresie czasu, konfigurowalny limit przechowywania.
 **Interfejs**
 - PL/EN, przełącznik w nagłówku.
 - Jasny/ciemny motyw (domyślnie ciemny przy pierwszym użyciu).
+- Menedżery haseł (Bitwarden, LastPass, 1Password) nie wyskakują na polach
+  dashboardu - każde pole dostaje atrybuty "ignoruj" (`static/no-autofill.js`),
+  także pola tworzone dynamicznie. Strona logowania zostaje bez tego. Pełna
+  blokada dla całej witryny: w rozszerzeniu Bitwarden dodaj adres NAS-a do
+  wykluczonych domen.
 - Trzy poziomy powiększenia interfejsu (80% / 100% / 120%), zapisywane
   trwale po stronie serwera.
 - Logowanie na poziomie aplikacji (nie systemowe/PAM), konfigurowalny czas
