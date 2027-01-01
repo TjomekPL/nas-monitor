@@ -106,6 +106,14 @@ plików między katalogami z różnymi limitami odbywa się jako kopiowanie.
   potem `install.sh` jako osobna jednostka systemd, żeby restart usługi go nie
   przerwał); przebieg widać w konsoli razem z końcowym potwierdzeniem
   (kod wyniku), a strona odświeża się po udanej aktualizacji.
+- Aktualizacja jest **przyrostowa**: z GitHuba idą tylko zmienione obiekty, a
+  `install.sh` pomija kroki, których wejście się nie zmieniło - apt (lista
+  pakietów), pip (`requirements.txt`), restart nginx / fail2ban (pliki
+  konfiguracyjne), restart accounts-daemon (konta SMB) i `daemon-reload`
+  (jednostka systemd). Usługa nas-monitor restartuje się zawsze. Brak śladu
+  poprzedniego przebiegu albo brakujący pakiet oznacza wykonanie kroku, więc
+  najgorszy przypadek to pełna instalacja jak dawniej. `sudo ./install.sh --full`
+  wymusza wszystko. Ślady przebiegu leżą w `/var/lib/nas-monitor/install-stamps`.
 - Aktualizacje systemowe (apt) - lista pakietów (stara i nowa wersja, znacznik
   bezpieczeństwa), instalacja zaznaczonych (`apt-get install --only-upgrade`)
   albo wszystkich (`apt-get upgrade`, nigdy `dist-upgrade` - nic nie usuwa).
@@ -230,6 +238,9 @@ za reverse proxy nginx. Dashboard będzie dostępny pod `https://<adres-hosta>`
 wejściu - to oczekiwane, certyfikat jest self-signed). Jeśli konfiguracja
 HTTPS się nie powiedzie z jakiegoś powodu, instalator automatycznie zostaje
 przy zwykłym `http://<adres-hosta>:8420` zamiast przerywać całą instalację.
+
+Ponowne uruchomienie `install.sh` (albo aktualizacja z panelu) pomija to, co się
+nie zmieniło; `sudo ./install.sh --full` wykonuje wszystkie kroki od nowa.
 
 ## Odinstalowanie
 

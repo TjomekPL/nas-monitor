@@ -1,32 +1,72 @@
 #!/usr/bin/env bash
 # Instaluje nas-monitor jako usługę systemd. Uruchom z katalogu repo:
-#   sudo ./install.sh
+#   sudo ./install.sh          - instalacja / aktualizacja (pomija kroki bez zmian)
+#   sudo ./install.sh --full   - wymusza wszystkie kroki (apt, pip, nginx, fail2ban...)
+#
+# Skrypt jest idempotentny i przyrostowy: ciężkie kroki (apt, pip, restart
+# nginx/fail2ban/accounts-daemon, daemon-reload) wykonują się tylko wtedy, gdy
+# zmieniło się ich wejście albo czegoś brakuje. Brak śladu poprzedniego przebiegu
+# zawsze oznacza "wykonaj krok" - w najgorszym razie jest tak, jak przed
+# wprowadzeniem tego mechanizmu. Restart samej usługi nas-monitor wykonuje się
+# ZAWSZE (szablony i kod są cache'owane przez gunicorn).
 set -euo pipefail
 
-if [[ $EUID -ne 0 ]]; then
+FULL=0
+for arg in "$@"; do
+  case "$arg" in
+    --full) FULL=1 ;;
+    *) echo "Nieznana opcja: $arg (dostępna: --full)" >&2; exit 2 ;;
+  esac
+done
+
+# NAS_MONITOR_INSTALL_ROOT: wyłącznie dla testów (ścieżki względem atrapy katalogu
+# głównego, bez wymogu roota). Na prawdziwym systemie zawsze puste.
+R="${NAS_MONITOR_INSTALL_ROOT:-}"
+
+if [[ $EUID -ne 0 && -z "$R" ]]; then
   echo "Uruchom jako root: sudo ./install.sh" >&2
   exit 1
 fi
 
-APP_DIR="/opt/nas-monitor"
+APP_DIR="${R}/opt/nas-monitor"
 REPO_URL="https://github.com/TjomekPL/nas-monitor.git"
+# Poza ${APP_DIR}: przy ponownym klonowaniu katalog aplikacji jest kasowany.
+STAMP_DIR="${R}/var/lib/nas-monitor/install-stamps"
 
-echo "==> Instalowanie pakietów systemowych (smartmontools, mdadm, samba, sshpass, python3-venv, git, parted, xfsprogs, btrfs-progs, exfatprogs)..."
-apt-get update -qq
-apt-get install -y smartmontools mdadm samba sshpass openssh-client python3-venv acl git parted xfsprogs btrfs-progs exfatprogs quota
+fingerprint() { sha256sum | cut -d' ' -f1; }
+stamp_matches() {  # nazwa odcisk
+  [[ "$FULL" -eq 0 && -f "${STAMP_DIR}/$1" && "$(cat "${STAMP_DIR}/$1")" == "$2" ]]
+}
+stamp_write() {  # nazwa odcisk
+  mkdir -p "${STAMP_DIR}" && printf '%s\n' "$2" > "${STAMP_DIR}/$1"
+}
+packages_installed() {
+  local pkg
+  for pkg in "$@"; do
+    dpkg-query -W -f='${db:Status-Abbrev}' "$pkg" 2>/dev/null | grep -q '^ii' || return 1
+  done
+}
+# Plik docelowy identyczny z nowo wygenerowanym (i nie wymuszono --full)?
+same_file() {  # nowy_plik istniejacy_plik
+  [[ "$FULL" -eq 0 && -f "$2" ]] && cmp -s "$1" "$2"
+}
+SKIPPED=()
 
-echo "==> Instalowanie avahi-daemon (widoczność w sieci pod nazwą hosta - <hostname>.local)..."
-# Real report: the box could only be reached by IP - typing it by hand -
-# because nothing on it was answering mDNS queries. avahi-daemon is the
-# standard Linux mDNS/DNS-SD responder (same protocol family as Bonjour/
-# Rendezvous) - once running, any client on the same LAN that itself
-# supports mDNS resolution (Windows 10+, macOS, and Linux all do,
-# natively or via Bonjour) can reach this host as <hostname>.local
-# without any manual IP entry or router/DNS configuration. apt on Debian
-# enables and starts the service automatically on install, but this
-# explicitly enables it too in case that default ever changes -
-# consistent with how nginx/fail2ban below are handled.
-apt-get install -y avahi-daemon
+APT_PACKAGES="smartmontools mdadm samba sshpass openssh-client python3-venv acl git parted xfsprogs btrfs-progs exfatprogs quota avahi-daemon nginx fail2ban openssl"
+APT_FINGERPRINT=$(printf '%s' "$APT_PACKAGES" | fingerprint)
+# shellcheck disable=SC2086
+if stamp_matches apt "$APT_FINGERPRINT" && packages_installed $APT_PACKAGES; then
+  echo "==> Pakiety systemowe bez zmian - pomijam apt."
+  SKIPPED+=("apt")
+else
+  echo "==> Instalowanie pakietów systemowych (smartmontools, mdadm, samba, sshpass, python3-venv, git, parted, xfsprogs, btrfs-progs, exfatprogs, avahi, nginx, fail2ban)..."
+  apt-get update -qq
+  apt-get install -y $APT_PACKAGES
+  stamp_write apt "$APT_FINGERPRINT"
+fi
+
+# avahi-daemon: widoczność w sieci pod nazwą hosta (<hostname>.local) przez mDNS.
+# apt zwykle sam go włącza; jawne enable na wypadek zmiany tego domyślnego zachowania.
 systemctl enable --now avahi-daemon >/dev/null 2>&1 || true
 
 # ${APP_DIR} is now a real git checkout, not a plain file copy - that's
@@ -46,17 +86,21 @@ else
   git clone --quiet "${REPO_URL}" "${APP_DIR}"
 fi
 
-echo "==> Tworzenie virtualenv i instalacja zależności Python..."
-python3 -m venv "${APP_DIR}/venv"
-"${APP_DIR}/venv/bin/pip" install -q -r "${APP_DIR}/requirements.txt"
-
-echo "==> Instalowanie nginx i fail2ban (HTTPS + ochrona przed brute-force)..."
-apt-get install -y nginx fail2ban openssl
+PIP_FINGERPRINT=$( { cat "${APP_DIR}/requirements.txt"; python3 -V 2>&1; } | fingerprint)
+if stamp_matches pip "$PIP_FINGERPRINT" && [[ -x "${APP_DIR}/venv/bin/pip" ]]; then
+  echo "==> Zależności Python bez zmian - pomijam pip."
+  SKIPPED+=("pip")
+else
+  echo "==> Tworzenie virtualenv i instalacja zależności Python..."
+  [[ -x "${APP_DIR}/venv/bin/python" ]] || python3 -m venv "${APP_DIR}/venv"
+  "${APP_DIR}/venv/bin/pip" install -q -r "${APP_DIR}/requirements.txt"
+  stamp_write pip "$PIP_FINGERPRINT"
+fi
 
 # self-signed TLS cert - generated once, then reused on every future
 # install.sh run (regenerating it on each update would mean re-accepting
 # the browser warning every single release, for no real benefit).
-TLS_DIR="/etc/nas-monitor/tls"
+TLS_DIR="${R}/etc/nas-monitor/tls"
 CERT_FILE="${TLS_DIR}/nas-monitor.crt"
 KEY_FILE="${TLS_DIR}/nas-monitor.key"
 HTTPS_OK=0
@@ -84,29 +128,42 @@ chmod 644 "$CERT_FILE" 2>/dev/null || true
 # falls back to plain HTTP on 0.0.0.0:8420, same as before this feature
 # existed - see the __BIND_ADDR__ substitution further down.
 if [[ -f "$CERT_FILE" && -f "$KEY_FILE" ]]; then
-  echo "==> Konfiguracja nginx (reverse proxy + TLS)..."
+  NGINX_SITE="${R}/etc/nginx/sites-available/nas-monitor"
+  NGINX_LINK="${R}/etc/nginx/sites-enabled/nas-monitor"
+  NGINX_NEW=$(mktemp)
   sed -e "s#__CERT_PATH__#${CERT_FILE}#" -e "s#__KEY_PATH__#${KEY_FILE}#" \
-    "${APP_DIR}/nginx/nas-monitor.conf" > /etc/nginx/sites-available/nas-monitor
-  ln -sf /etc/nginx/sites-available/nas-monitor /etc/nginx/sites-enabled/nas-monitor
-  rm -f /etc/nginx/sites-enabled/default
-
-  if nginx -t 2>/tmp/nas-monitor-nginx-test.log; then
-    systemctl enable nginx >/dev/null 2>&1 || true
-    if systemctl restart nginx; then
-      HTTPS_OK=1
-    else
-      echo "OSTRZEŻENIE: nginx nie wystartował - zostaję na zwykłym HTTP na porcie 8420." >&2
-    fi
+    "${APP_DIR}/nginx/nas-monitor.conf" > "$NGINX_NEW"
+  if same_file "$NGINX_NEW" "$NGINX_SITE" && [[ -L "$NGINX_LINK" && ! -e "${R}/etc/nginx/sites-enabled/default" ]] \
+     && systemctl is-active --quiet nginx; then
+    echo "==> Konfiguracja nginx bez zmian - pomijam restart."
+    SKIPPED+=("nginx")
+    HTTPS_OK=1
   else
-    echo "OSTRZEŻENIE: nieprawidłowa konfiguracja nginx - zostaję na zwykłym HTTP na porcie 8420:" >&2
-    cat /tmp/nas-monitor-nginx-test.log >&2
+    echo "==> Konfiguracja nginx (reverse proxy + TLS)..."
+    mkdir -p "${R}/etc/nginx/sites-available" "${R}/etc/nginx/sites-enabled"
+    cp "$NGINX_NEW" "$NGINX_SITE"
+    ln -sf "$NGINX_SITE" "$NGINX_LINK"
+    rm -f "${R}/etc/nginx/sites-enabled/default"
+
+    if nginx -t 2>/tmp/nas-monitor-nginx-test.log; then
+      systemctl enable nginx >/dev/null 2>&1 || true
+      if systemctl restart nginx; then
+        HTTPS_OK=1
+      else
+        echo "OSTRZEŻENIE: nginx nie wystartował - zostaję na zwykłym HTTP na porcie 8420." >&2
+      fi
+    else
+      echo "OSTRZEŻENIE: nieprawidłowa konfiguracja nginx - zostaję na zwykłym HTTP na porcie 8420:" >&2
+      cat /tmp/nas-monitor-nginx-test.log >&2
+    fi
   fi
+  rm -f "$NGINX_NEW"
 else
   echo "OSTRZEŻENIE: nie udało się wygenerować certyfikatu TLS - zostaję na zwykłym HTTP na porcie 8420." >&2
 fi
 
 echo "==> Konfiguracja fail2ban..."
-mkdir -p /var/log/nas-monitor
+mkdir -p "${R}/var/log/nas-monitor"
 # The jail below points at auth.log, but nothing has necessarily
 # written to it yet - nas_monitor.auth only creates the file lazily,
 # on the very first failed login attempt (RotatingFileHandler doesn't
@@ -118,11 +175,21 @@ mkdir -p /var/log/nas-monitor
 # jail", taking every other jail (including SSH's) down with it until
 # fixed by hand. touch here guarantees the file exists (even empty)
 # before fail2ban ever looks for it.
-touch /var/log/nas-monitor/auth.log
-cp "${APP_DIR}/fail2ban/nas-monitor.filter.conf" /etc/fail2ban/filter.d/nas-monitor.conf
-cp "${APP_DIR}/fail2ban/nas-monitor.jail.conf" /etc/fail2ban/jail.d/nas-monitor.conf
-systemctl enable fail2ban >/dev/null 2>&1 || true
-systemctl restart fail2ban || echo "OSTRZEŻENIE: fail2ban nie wystartował - sprawdź 'sudo systemctl status fail2ban'." >&2
+touch "${R}/var/log/nas-monitor/auth.log"
+F2B_FILTER="${R}/etc/fail2ban/filter.d/nas-monitor.conf"
+F2B_JAIL="${R}/etc/fail2ban/jail.d/nas-monitor.conf"
+if same_file "${APP_DIR}/fail2ban/nas-monitor.filter.conf" "$F2B_FILTER" \
+   && same_file "${APP_DIR}/fail2ban/nas-monitor.jail.conf" "$F2B_JAIL" \
+   && systemctl is-active --quiet fail2ban; then
+  echo "    fail2ban: konfiguracja bez zmian - pomijam restart."
+  SKIPPED+=("fail2ban")
+else
+  mkdir -p "${R}/etc/fail2ban/filter.d" "${R}/etc/fail2ban/jail.d"
+  cp "${APP_DIR}/fail2ban/nas-monitor.filter.conf" "$F2B_FILTER"
+  cp "${APP_DIR}/fail2ban/nas-monitor.jail.conf" "$F2B_JAIL"
+  systemctl enable fail2ban >/dev/null 2>&1 || true
+  systemctl restart fail2ban || echo "OSTRZEŻENIE: fail2ban nie wystartował - sprawdź 'sudo systemctl status fail2ban'." >&2
+fi
 
 if [[ "$HTTPS_OK" -eq 1 ]]; then
   BIND_ADDR="127.0.0.1"
@@ -130,7 +197,7 @@ else
   BIND_ADDR="0.0.0.0"
 fi
 
-STATE_DIR="/etc/nas-monitor"
+STATE_DIR="${R}/etc/nas-monitor"
 CREDENTIALS_FILE="${STATE_DIR}/auth-credentials.json"
 
 if [[ -f "$CREDENTIALS_FILE" ]]; then
@@ -186,10 +253,20 @@ echo "==> Ukrywanie kont SMB-only z graficznego ekranu logowania (AccountsServic
 # created by an earlier version of the tool, before this existed. Safe
 # to re-run every install.sh - a marker that's already there is just
 # overwritten with the same content.
-mkdir -p /var/lib/AccountsService/users
+ACCOUNTS_DIR="${R}/var/lib/AccountsService/users"
+ACCOUNTS_CHANGED=0
+mkdir -p "$ACCOUNTS_DIR"
 if getent group smb_users >/dev/null 2>&1; then
   for u in $(getent group smb_users | cut -d: -f4 | tr ',' ' '); do
-    [[ -n "$u" ]] && printf '[User]\nSystemAccount=true\n' > "/var/lib/AccountsService/users/${u}"
+    if [[ -n "$u" ]]; then
+      marker="${ACCOUNTS_DIR}/${u}"
+      desired=$(printf '[User]\nSystemAccount=true\n')
+      # Zapis i późniejszy restart tylko gdy znacznika brakuje albo się różni.
+      if [[ "$FULL" -ne 0 || ! -f "$marker" || "$(cat "$marker")" != "$desired" ]]; then
+        printf '[User]\nSystemAccount=true\n' > "$marker"
+        ACCOUNTS_CHANGED=1
+      fi
+    fi
   done
 fi
 # accounts-daemon caches its user list in memory - writing the marker
@@ -199,17 +276,34 @@ fi
 # a headless install has no display manager and thus no reason for
 # this service to even be installed, so a missing/inactive
 # accounts-daemon here is fine, not an error.
-systemctl restart accounts-daemon 2>/dev/null || true
+if [[ "$ACCOUNTS_CHANGED" -eq 1 ]]; then
+  systemctl restart accounts-daemon 2>/dev/null || true
+else
+  SKIPPED+=("accounts-daemon")
+fi
 
 echo "==> Instalacja usługi systemd..."
-sed "s#__BIND_ADDR__#${BIND_ADDR}#" "${APP_DIR}/nas-monitor.service" > /etc/systemd/system/nas-monitor.service
-systemctl daemon-reload
+UNIT_PATH="${R}/etc/systemd/system/nas-monitor.service"
+UNIT_NEW=$(mktemp)
+sed "s#__BIND_ADDR__#${BIND_ADDR}#" "${APP_DIR}/nas-monitor.service" > "$UNIT_NEW"
+if same_file "$UNIT_NEW" "$UNIT_PATH"; then
+  SKIPPED+=("daemon-reload")
+else
+  mkdir -p "$(dirname "$UNIT_PATH")"
+  cp "$UNIT_NEW" "$UNIT_PATH"
+  systemctl daemon-reload
+fi
+rm -f "$UNIT_NEW"
 systemctl enable nas-monitor
 # restart (not "enable --now") so re-running this script on an already
 # running service actually picks up new code - "--now" is a no-op start
 # if the unit is already active, which silently left old code loaded
 # after copying new files in place.
 systemctl restart nas-monitor
+
+if [[ ${#SKIPPED[@]} -gt 0 ]]; then
+  echo "==> Pominięto (bez zmian): ${SKIPPED[*]}. Pełny przebieg: sudo ./install.sh --full"
+fi
 
 IP=$(hostname -I | awk '{print $1}')
 if [[ "$HTTPS_OK" -eq 1 ]]; then

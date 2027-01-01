@@ -95,7 +95,7 @@ if [[ "$JAIL_REMOVED" -eq 1 ]] && systemctl is-active --quiet fail2ban; then
 fi
 
 echo "==> Usuwanie ${APP_DIR} i logów..."
-rm -rf "${APP_DIR}" "${LOG_DIR}"
+rm -rf "${APP_DIR}" "${LOG_DIR}" /var/lib/nas-monitor
 rm -f /tmp/nas-monitor-nginx-test.log
 
 if [[ -d "$STATE_DIR" ]]; then
