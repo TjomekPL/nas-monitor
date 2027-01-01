@@ -44,3 +44,10 @@ def _no_real_system_update(monkeypatch, tmp_path):
 def _no_real_self_update_log(monkeypatch, tmp_path):
     from nas_monitor import update_manager
     monkeypatch.setattr(update_manager, "SELF_UPDATE_LOG", str(tmp_path / "self-update.log"))
+
+
+@pytest.fixture(autouse=True)
+def _no_real_reboot(monkeypatch):
+    """The suite POSTs to /api/system/reboot: it must never schedule a real reboot."""
+    from nas_monitor import system_update
+    monkeypatch.setattr(system_update, "_schedule_reboot", lambda cmd: (0, "", ""))

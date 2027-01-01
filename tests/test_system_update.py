@@ -354,3 +354,51 @@ def test_reboot_not_required_without_kernel_link(tmp_path):
     with patch.object(system_update, "KERNEL_LINK", str(tmp_path / "missing")), \
          patch.object(system_update.os.path, "isfile", return_value=False):
         assert system_update.reboot_required() is False
+
+
+# ---------------------------------------------------------------- reboot button
+
+def test_reboot_schedules_a_delayed_systemctl_reboot(monkeypatch):
+    seen = []
+    monkeypatch.setattr(system_update, "_schedule_reboot", lambda cmd: seen.append(cmd) or (0, "", ""))
+    monkeypatch.setattr(system_update.system_tools, "find_binary", lambda n: f"/usr/bin/{n}")
+    with patch.object(system_update, "is_running", return_value=False):
+        assert system_update.reboot_now([])["success"]
+    assert seen == [["/usr/bin/systemd-run", "--quiet", "--collect", "--unit=nas-monitor-reboot", "--on-active=3", "/usr/bin/systemctl", "reboot"]]
+
+
+def test_reboot_is_refused_while_apt_works_and_warns_about_running_tasks(monkeypatch):
+    seen = []
+    monkeypatch.setattr(system_update, "_schedule_reboot", lambda cmd: seen.append(cmd) or (0, "", ""))
+    monkeypatch.setattr(system_update.system_tools, "find_binary", lambda n: f"/usr/bin/{n}")
+    with patch.object(system_update, "is_running", return_value=True):
+        assert system_update.reboot_now([], force=True)["error_code"] == "system_update.already_running"
+    with patch.object(system_update, "is_running", return_value=False):
+        res = system_update.reboot_now(["Nightly copy"])
+        assert res["error_code"] == "system_update.tasks_running" and res["error_context"]["tasks"] == "Nightly copy"
+        assert not seen
+        assert system_update.reboot_now(["Nightly copy"], force=True)["success"] and len(seen) == 1
+
+
+def test_reboot_failures_are_reported(monkeypatch):
+    monkeypatch.setattr(system_update.system_tools, "find_binary", lambda n: None)
+    with patch.object(system_update, "is_running", return_value=False):
+        assert not system_update.reboot_now([])["success"]
+    monkeypatch.setattr(system_update.system_tools, "find_binary", lambda n: f"/usr/bin/{n}")
+    monkeypatch.setattr(system_update, "_schedule_reboot", lambda cmd: (1, "", "Failed to start"))
+    with patch.object(system_update, "is_running", return_value=False):
+        res = system_update.reboot_now([])
+    assert res["error_code"] == "system_update.reboot_failed" and "Failed" in res["error_context"]["detail"]
+
+
+def test_reboot_route(monkeypatch):
+    from nas_monitor import app as app_module, scheduler
+    monkeypatch.setattr(system_update, "is_running", lambda: False)
+    monkeypatch.setattr(system_update.system_tools, "find_binary", lambda n: f"/usr/bin/{n}")
+    monkeypatch.setattr(scheduler, "list_tasks", lambda: {"success": True, "tasks": [{"name": "busy", "running": True}, {"name": "idle", "running": False}]})
+    client = app_module.app.test_client()
+    blocked = client.post("/api/system/reboot", json={})
+    assert blocked.status_code >= 400 and blocked.get_json()["error_code"] == "system_update.tasks_running"
+    assert blocked.get_json()["error_context"]["tasks"] == "busy"
+    assert client.post("/api/system/reboot", json={"force": "yes"}).status_code >= 400   # only a real true forces
+    assert client.post("/api/system/reboot", json={"force": True}).get_json() == {"success": True}

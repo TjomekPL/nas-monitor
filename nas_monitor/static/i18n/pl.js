@@ -506,6 +506,10 @@ window.NAS_I18N.pl = {
       recheckBtn: "Sprawdź ponownie",
       checking: "Sprawdzam...",
       rebootBanner: "System wymaga ponownego uruchomienia (np. po aktualizacji jądra).",
+      rebootBtn: "Uruchom ponownie teraz",
+      rebootLink: "Restart systemu",
+      rebootConfirm: "Uruchomić ponownie cały system? Panel i udziały sieciowe będą niedostępne przez chwilę (zwykle 1-2 minuty), a połączenia zostaną przerwane.",
+      rebootTasksRunning: "Trwają zadania: {tasks}. Restart je przerwie (bez odmontowania i wyłączenia zdalnych serwerów). Mimo to uruchomić ponownie?",
       appHeading: "Aplikacja nas-monitor",
       appCurrent: "Zainstalowana wersja",
       upToDate: "{version} - masz najnowszą wersję.",
@@ -983,6 +987,7 @@ window.NAS_I18N.pl = {
     taskSaved: "Zapisano zadanie",
     taskStarted: "Uruchomiono zadanie {name}",
     taskStopped: "Zatrzymywanie zadania {name}",
+    rebootStarted: "Restart systemu za kilka sekund - strona połączy się ponownie po uruchomieniu",
     taskVerifyStarted: "Uruchomiono porównanie sum kontrolnych: {name}",
     taskEnabled: "Włączono zadanie {name}",
     taskDisabled: "Wyłączono zadanie {name}",
@@ -1171,6 +1176,8 @@ window.NAS_I18N.pl = {
     },
     system_update: {
       apt_missing: "Brak narzędzia apt-get w systemie",
+      tasks_running: "Trwają zadania: {tasks}",
+      reboot_failed: "Nie udało się zaplanować restartu: {detail}",
       refresh_failed: "Nie udało się odświeżyć listy pakietów (apt-get update): {detail}",
       list_failed: "Nie udało się pobrać listy dostępnych aktualizacji: {detail}",
       no_packages: "Nie wybrano żadnych pakietów do aktualizacji",
@@ -1290,6 +1297,7 @@ window.NAS_I18N.pl = {
   log: {
     system: {
       error: { failure: "Nieoczekiwany błąd w {path}" },
+      reboot: { success: "Zlecono restart systemu", failure: "Nie udało się zlecić restartu systemu" },
     },
     disks: {
       format: { success: "Sformatowano {device} ({filesystem})", failure: "Nie udało się sformatować {device}" },

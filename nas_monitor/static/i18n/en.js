@@ -506,6 +506,10 @@ window.NAS_I18N.en = {
       recheckBtn: "Check again",
       checking: "Checking...",
       rebootBanner: "The system needs a reboot (e.g. after a kernel update).",
+      rebootBtn: "Reboot now",
+      rebootLink: "Reboot system",
+      rebootConfirm: "Reboot the whole system? The panel and network shares will be unavailable for a moment (usually 1-2 minutes) and connections will be dropped.",
+      rebootTasksRunning: "Tasks are running: {tasks}. A reboot will interrupt them (without unmounting or shutting down remote servers). Reboot anyway?",
       appHeading: "nas-monitor application",
       appCurrent: "Installed version",
       upToDate: "{version} - you're on the latest version.",
@@ -983,6 +987,7 @@ window.NAS_I18N.en = {
     taskSaved: "Task saved",
     taskStarted: "Task {name} started",
     taskStopped: "Stopping task {name}",
+    rebootStarted: "Rebooting in a few seconds - the page will reconnect when the system is back",
     taskVerifyStarted: "Checksum comparison started: {name}",
     taskEnabled: "Task {name} enabled",
     taskDisabled: "Task {name} disabled",
@@ -1171,6 +1176,8 @@ window.NAS_I18N.en = {
     },
     system_update: {
       apt_missing: "apt-get isn't available on this system",
+      tasks_running: "Tasks are running: {tasks}",
+      reboot_failed: "Could not schedule the reboot: {detail}",
       refresh_failed: "Couldn't refresh the package list (apt-get update): {detail}",
       list_failed: "Couldn't fetch the list of available updates: {detail}",
       no_packages: "No packages were selected for the update",
@@ -1290,6 +1297,7 @@ window.NAS_I18N.en = {
   log: {
     system: {
       error: { failure: "Unexpected error in {path}" },
+      reboot: { success: "Requested a system reboot", failure: "Could not request a system reboot" },
     },
     disks: {
       format: { success: "Formatted {device} ({filesystem})", failure: "Failed to format {device}" },

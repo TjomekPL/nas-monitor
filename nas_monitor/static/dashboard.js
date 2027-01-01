@@ -5076,6 +5076,27 @@ const systemUpdateSelectAll = document.getElementById("system-update-select-all"
 const systemUpdateTableWrap = document.getElementById("system-update-table-wrap");
 const systemUpdateTbody = document.getElementById("system-update-tbody");
 const updatesRebootBanner = document.getElementById("updates-reboot-banner");
+
+async function rebootSystem(force) {
+  if (!force && !(await confirmDialog(t("ui.updates.rebootConfirm"), { danger: true }))) return;
+  try {
+    const res = await fetch("/api/system/reboot", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ force: force === true }) });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast(t("msg.rebootStarted"));
+      return;
+    }
+    if (data.error_code === "system_update.tasks_running" && !force) {
+      if (await confirmDialog(t("ui.updates.rebootTasksRunning", { tasks: (data.error_context || {}).tasks || "" }), { danger: true })) await rebootSystem(true);
+      return;
+    }
+    showToast(apiErrorMessage(data, res), true);
+  } catch (err) {
+    showToast(t("msg.connectionErrorDetail", { detail: err.message }), true);
+  }
+}
+document.getElementById("updates-reboot-btn").addEventListener("click", () => rebootSystem(false));
+document.getElementById("updates-reboot-link").addEventListener("click", () => rebootSystem(false));
 const updatesRecheckBtn = document.getElementById("updates-recheck-btn");
 const updatesConsoleEl = document.getElementById("updates-console");
 const updatesConsoleStatusEl = document.getElementById("updates-console-status");

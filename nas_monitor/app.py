@@ -758,6 +758,18 @@ def _offset_arg() -> int:
         return 0
 
 
+@app.route("/api/system/reboot", methods=["POST"])
+def api_system_reboot():
+    data = _json_body()
+    running = [t["name"] for t in scheduler.list_tasks()["tasks"] if t.get("running")]
+    result = system_update.reboot_now(running, force=data.get("force") is True)
+    if not result.get("success"):
+        oplog.log_event("system", "reboot", "failure", params={}, message=result.get("error_code", ""), error_context=result.get("error_context"))
+        return _fail_json(result)
+    oplog.log_event("system", "reboot", "success", params={})
+    return jsonify({"success": True})
+
+
 @app.route("/api/system-update/progress")
 def api_system_update_progress():
     return jsonify(system_update.get_progress(_offset_arg()))

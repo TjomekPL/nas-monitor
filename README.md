@@ -123,6 +123,13 @@ plików między katalogami z różnymi limitami odbywa się jako kopiowanie.
   też usłudze `CAP_SETUID`/`CAP_SETGID` jako ambient, co usuwa przyczynę.
 - Status widoczny też w pasku stanu (klik otwiera zakładkę). Sprawdzanie co
   6 godz. oraz po wejściu w zakładkę.
+- Restart systemu z panelu: gdy po aktualizacji pojawi się baner „System wymaga
+  ponownego uruchomienia”, jest w nim przycisk **Uruchom ponownie teraz** (oraz
+  zawsze dostępny przycisk „Restart systemu” w nagłówku zakładki). Po potwierdzeniu
+  panel planuje `systemctl reboot` za 3 s przez `systemd-run`, żeby odpowiedź HTTP
+  zdążyła dojść. Restart jest odmawiany, gdy apt właśnie pracuje, a gdy trwają
+  zadania, panel pyta osobno (ich sprzątanie - odmontowanie i wyłączenie zdalnych
+  serwerów - zostałoby przerwane). Zdarzenie trafia do dziennika operacji.
 
 **Alerty** - osobna zakładka (plus licznik na zakładce i pasek pod nagłówkiem,
 gdy coś jest aktywne) i silnik, który sprawdza stan **co minutę w tle, także

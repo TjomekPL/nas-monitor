@@ -36,7 +36,7 @@ import subprocess
 import time
 from typing import Any
 
-from nas_monitor import system_tools
+from nas_monitor import errors, system_tools
 
 LOG_DIR = "/var/log/nas-monitor"
 LOG_PATH = f"{LOG_DIR}/system-update.log"
@@ -277,4 +277,33 @@ def get_progress(offset: int = 0) -> dict[str, Any]:
     result["exit_code"] = int(match.group(1)) if match else None
     result["running"] = is_running()
     result["reboot_required"] = os.path.isfile(REBOOT_REQUIRED_PATH)
+    return result
+
+
+REBOOT_UNIT = "nas-monitor-reboot"
+REBOOT_DELAY_SECONDS = 3
+
+
+def _schedule_reboot(cmd: list[str]) -> tuple[int, str, str]:
+    return system_tools.run(cmd, timeout=15)
+
+
+def reboot_now(running_tasks: list[str], force: bool = False) -> dict[str, Any]:
+    """Restart the machine a few seconds from now (so the HTTP answer still gets out).
+    Refused while apt is working (a reboot in the middle of dpkg can break packages) and,
+    unless `force`, while scheduled tasks are running (their clean-up would be cut short)."""
+    result: dict[str, Any] = {"success": False}
+    if is_running():
+        return errors.fail(result, "system_update.already_running")
+    if running_tasks and not force:
+        return errors.fail(result, "system_update.tasks_running", tasks=", ".join(running_tasks))
+    systemd_run = system_tools.find_binary("systemd-run")
+    systemctl = system_tools.find_binary("systemctl")
+    if systemd_run is None or systemctl is None:
+        return errors.tool_missing(result, "systemd-run")
+    code, out, err = _schedule_reboot([systemd_run, "--quiet", "--collect", f"--unit={REBOOT_UNIT}",
+                                       f"--on-active={REBOOT_DELAY_SECONDS}", systemctl, "reboot"])
+    if code != 0:
+        return errors.fail(result, "system_update.reboot_failed", detail=(err or out).strip()[:300])
+    result["success"] = True
     return result

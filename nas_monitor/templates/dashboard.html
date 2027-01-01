@@ -250,9 +250,13 @@
         <div class="section-head">
           <h2 data-i18n="ui.updates.heading">Aktualizacje</h2>
           <button id="updates-recheck-btn" class="link-btn" type="button" data-i18n="ui.updates.recheckBtn">Sprawdź ponownie</button>
+          <button id="updates-reboot-link" class="link-btn danger" type="button" data-i18n="ui.updates.rebootLink">Restart systemu</button>
         </div>
         <p class="subtitle" data-i18n="ui.updates.subtitle">Aktualizacje systemu (apt) i samego nas-monitora.</p>
-        <div id="updates-reboot-banner" class="pending-change-banner" style="display:none;" data-i18n="ui.updates.rebootBanner">System wymaga ponownego uruchomienia.</div>
+        <div id="updates-reboot-banner" class="pending-change-banner" style="display:none;">
+          <span data-i18n="ui.updates.rebootBanner">System wymaga ponownego uruchomienia.</span>
+          <button type="button" id="updates-reboot-btn" class="btn-primary" data-i18n="ui.updates.rebootBtn">Uruchom ponownie teraz</button>
+        </div>
 
         <div class="card updates-card" id="updates-app-card">
           <div class="updates-card-head">
