@@ -1,0 +1,447 @@
+"""
+nas_monitor.task_runner
+-------------------------
+Executes one scheduled task; started by the task's systemd service:
+
+    python -m nas_monitor.task_runner <task id>
+
+Runs under a per-task lock (a second start while one is running is
+recorded as "skipped", never run in parallel), with a time limit, and
+appends its outcome to task_run_<id>.json. Exit code 0 when the task
+succeeded, 1 otherwise (so `systemctl status` and journald agree with the
+panel).
+
+The rsync routine with a remote server, in order - every step is written
+to the run's output so the history shows exactly where it stopped:
+  1. is the server up?  (remembered: we only shut down what WE woke)
+  2. not up -> Wake-on-LAN (repeated) and wait until its file-sharing /
+     SSH port accepts connections; give up after boot_timeout
+  3. mount its remote disk (if it is not mounted yet)
+  4. safety checks, then rsync
+  5. unmount what we mounted (a failed unmount is an error and stops the
+     shutdown: powering off under a busy mount would leave it hanging)
+  6. shut the server down over SSH - only if we woke it, and also after a
+     failed sync (the alert still tells you), confirmed by watching it
+     go down
+"""
+
+from __future__ import annotations
+
+import collections
+import datetime
+import fcntl
+import os
+import signal
+import subprocess
+import sys
+import time
+from typing import Any, Callable
+
+from nas_monitor import remote_mounts, remote_power, scheduler, state_store, system_tools
+
+LOCK_DIR = "/run"
+SHUTDOWN_CONFIRM_SECONDS = 180
+SETTLE_SECONDS = 5
+WOL_REPEAT_SECONDS = 30
+RSYNC_PERMISSIVE_FLAGS = ["-rltH", "--no-perms", "--no-owner", "--no-group", "--modify-window=2"]
+RSYNC_FULL_FLAGS = ["-aH", "--numeric-ids"]
+
+
+class Aborted(Exception):
+    """The service was stopped (SIGTERM)."""
+
+
+class StepFailed(Exception):
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+class Log:
+    """Bounded output buffer with timestamps."""
+
+    def __init__(self) -> None:
+        self.lines: collections.deque[str] = collections.deque(maxlen=400)
+
+    def add(self, text: str) -> None:
+        stamp = datetime.datetime.now().strftime("%H:%M:%S")
+        for line in str(text).splitlines() or [""]:
+            self.lines.append(f"[{stamp}] {line}")
+
+    def raw(self, text: str) -> None:
+        for line in str(text).splitlines():
+            self.lines.append(line)
+
+    def tail(self) -> str:
+        text = "\n".join(self.lines)
+        return text[-scheduler.OUTPUT_TAIL_CHARS:]
+
+
+# --------------------------------------------------------------------------
+# run history
+# --------------------------------------------------------------------------
+
+
+def _append_run(task_id: str, record: dict[str, Any]) -> None:
+    runs = scheduler.load_runs(task_id)
+    if runs and runs[-1].get("status") == "running":
+        runs.pop()  # replace our own "running" marker (or a stale one from a crash)
+    runs.append(record)
+    state_store.save(scheduler.run_file(task_id), {"runs": runs[-scheduler.MAX_RUNS:]})
+
+
+# --------------------------------------------------------------------------
+# process execution
+# --------------------------------------------------------------------------
+
+
+def run_process(cmd: list[str], log: Log, deadline: float, env: dict[str, str] | None = None) -> int:
+    """Run a command, streaming its output into the log; kill it when the
+    deadline passes (returns 124) or the service is stopped."""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, errors="replace")
+    import selectors
+
+    sel = selectors.DefaultSelector()
+    sel.register(proc.stdout, selectors.EVENT_READ)
+    timed_out = False
+    try:
+        while True:
+            if time.monotonic() > deadline:
+                timed_out = True
+                proc.kill()
+                break
+            for key, _ in sel.select(timeout=1.0):
+                line = key.fileobj.readline()
+                if line:
+                    log.raw(line.rstrip("\n"))
+            if proc.poll() is not None:
+                rest = proc.stdout.read()
+                if rest:
+                    log.raw(rest.rstrip("\n"))
+                break
+    except Aborted:
+        proc.kill()
+        raise
+    finally:
+        sel.close()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    return 124 if timed_out else proc.returncode
+
+
+# --------------------------------------------------------------------------
+# rsync + safety
+# --------------------------------------------------------------------------
+
+
+def _mount_containing(path: str) -> dict[str, Any] | None:
+    best = None
+    for m in remote_mounts._load():
+        if path == m["mountpoint"] or path.startswith(m["mountpoint"] + "/"):
+            if best is None or len(m["mountpoint"]) > len(best["mountpoint"]):
+                best = m
+    return best
+
+
+def rsync_command(task: dict[str, Any]) -> list[str]:
+    dest_mount = _mount_containing(task["dest"])
+    flags = RSYNC_PERMISSIVE_FLAGS if dest_mount and dest_mount["protocol"] == "smb" else RSYNC_FULL_FLAGS
+    rsync = system_tools.find_binary("rsync") or "rsync"
+    cmd = [rsync, *flags, "--partial", "--human-readable", "--stats"]
+    if task.get("delete"):
+        cmd.append("--delete")
+    for pattern in task.get("excludes", []):
+        cmd.append(f"--exclude={pattern}")
+    cmd += ["--", task["source"].rstrip("/") + "/", task["dest"].rstrip("/") + "/"]
+    return cmd
+
+
+def check_rsync_safety(task: dict[str, Any], log: Log) -> None:
+    """Refuse to run when the paths look wrong. Most important: a remote
+    mount that is not mounted is just an empty local directory - syncing
+    into it fills the local disk, and mirroring FROM it would delete the
+    whole destination."""
+    for path in (task["source"], task["dest"]):
+        m = _mount_containing(path)
+        if m is not None and not remote_mounts.is_mounted(m):
+            log.add(f"{path} is on remote mount '{m['name']}', which is not mounted")
+            raise StepFailed("mount_missing")
+    if not os.path.isdir(task["source"]):
+        log.add(f"source directory does not exist: {task['source']}")
+        raise StepFailed("source_missing")
+    if task.get("delete"):
+        try:
+            empty = not any(True for _ in os.scandir(task["source"]))
+        except OSError as exc:
+            log.add(f"cannot read the source directory: {exc}")
+            raise StepFailed("source_missing")
+        if empty:
+            log.add("the source directory is empty and 'delete' is on - refusing to wipe the destination")
+            raise StepFailed("source_empty")
+    try:
+        os.makedirs(task["dest"], exist_ok=True)
+    except OSError as exc:
+        log.add(f"cannot create the destination: {exc}")
+        raise StepFailed("dest_unwritable")
+
+
+def do_rsync(task: dict[str, Any], log: Log, deadline: float) -> None:
+    check_rsync_safety(task, log)
+    cmd = rsync_command(task)
+    log.add("rsync: " + " ".join(cmd[1:]))
+    code = run_process(cmd, log, deadline)
+    if code == 124:
+        raise StepFailed("timeout")
+    if code not in (0, 24):  # 24 = some source files vanished while copying: normal on a live disk
+        log.add(f"rsync exited with code {code}")
+        raise StepFailed("rsync_failed")
+    log.add("rsync finished" + (" (some files vanished meanwhile)" if code == 24 else ""))
+
+
+# --------------------------------------------------------------------------
+# other kinds
+# --------------------------------------------------------------------------
+
+
+def do_command(task: dict[str, Any], log: Log, deadline: float) -> None:
+    log.add("command: " + task["command"][:200])
+    code = run_process(["/bin/bash", "-c", task["command"]], log, deadline)
+    if code == 124:
+        raise StepFailed("timeout")
+    if code != 0:
+        log.add(f"command exited with code {code}")
+        raise StepFailed("command_failed")
+
+
+def do_system(task: dict[str, Any], log: Log, deadline: float, finish_before_reboot: Callable[[], None]) -> None:
+    action = task["action"]
+    if action == "scrub":
+        from nas_monitor import health_schedule
+
+        log.add(f"starting a scrub of {task['array']}")
+        res = health_schedule.scrub_control(task["array"], "start")
+        if not res.get("success"):
+            log.add(f"scrub could not be started: {res.get('error_code')} {res.get('error_context', {})}")
+            raise StepFailed("scrub_failed")
+        log.add("scrub started (it runs in the background; progress is on the Alerts tab)")
+    elif action == "smart_test":
+        smartctl = system_tools.find_binary("smartctl")
+        if smartctl is None:
+            log.add("smartctl is not installed")
+            raise StepFailed("smart_failed")
+        log.add(f"starting a {task['test']} SMART self-test of /dev/{task['device']}")
+        code, out, err = system_tools.run([smartctl, "-t", task["test"], f"/dev/{task['device']}"], timeout=30)
+        log.raw((out or "") + (err or ""))
+        if code != 0:
+            raise StepFailed("smart_failed")
+    else:
+        log.add("restarting the system")
+        finish_before_reboot()
+        code, out, err = system_tools.run(["systemctl", "reboot"], timeout=30)
+        if code != 0:
+            log.add((err or out or f"systemctl exited {code}").strip())
+            raise StepFailed("reboot_failed")
+
+
+# --------------------------------------------------------------------------
+# the remote-server routine
+# --------------------------------------------------------------------------
+
+
+class RemoteRoutine:
+    def __init__(self, task: dict[str, Any], log: Log, sleep: Callable[[float], None] = time.sleep,
+                 clock: Callable[[], float] = time.monotonic):
+        self.task, self.log, self.sleep, self.clock = task, log, sleep, clock
+        self.cfg = task["remote"]
+        self.mount = remote_mounts.get_mount(self.cfg["mount_id"])
+        self.woke = False
+        self.mounted_by_us = False
+        self.ports: list[int] = []
+
+    def _ports(self) -> list[int]:
+        m = self.mount
+        ports: list[int] = []
+        if m["protocol"] in remote_power.PORT_BY_PROTOCOL:
+            ports.append(remote_power.PORT_BY_PROTOCOL[m["protocol"]])
+        elif m["protocol"] == "sshfs":
+            ports.append(int(m.get("ssh_port", 22)))
+        if self.cfg.get("shutdown"):
+            ports.append(int(self.cfg.get("ssh_port", 22)))
+        return sorted(set(ports))
+
+    def start(self) -> None:
+        if self.mount is None:
+            self.log.add("the remote disk used by this task no longer exists")
+            raise StepFailed("mount_missing")
+        host = self.mount["host"]
+        self.ports = self._ports()
+        if remote_power.host_up(host, self.ports):
+            self.log.add(f"{host} is already up - it will be left on afterwards")
+        else:
+            self.log.add(f"{host} is off - sending Wake-on-LAN to {self.cfg['mac']}")
+            self.woke = True
+
+            def wake() -> None:
+                try:
+                    sent = remote_power.send_wol(self.cfg["mac"])
+                    self.log.add(f"magic packet sent ({sent} destinations)")
+                except OSError as exc:
+                    self.log.add(f"could not send the magic packet: {exc}")
+
+            wake()
+            last = {"t": self.clock()}
+
+            def again() -> None:
+                if self.clock() - last["t"] >= WOL_REPEAT_SECONDS:
+                    last["t"] = self.clock()
+                    wake()
+
+            if not remote_power.wait_for(lambda: remote_power.services_ready(host, self.ports),
+                                         self.cfg["boot_timeout"], interval=5, sleep=self.sleep, clock=self.clock,
+                                         each_round=again):
+                self.log.add(f"{host} did not come up within {self.cfg['boot_timeout']} s")
+                raise StepFailed("wake_timeout")
+            self.log.add(f"{host} is up - waiting {SETTLE_SECONDS} s for its services to settle")
+            self.sleep(SETTLE_SECONDS)
+        if not remote_mounts.is_mounted(self.mount):
+            res = remote_mounts.mount(self.mount["id"])
+            if not res["success"]:
+                self.log.add("mount failed: " + str(res.get("error_context", {}).get("detail", res.get("error_code"))))
+                raise StepFailed("mount_failed")
+            self.mounted_by_us = True
+            self.log.add(f"mounted {self.mount['name']}")
+
+    def finish(self) -> str | None:
+        """Unmount and shut down. Returns a failure reason, or None."""
+        reason = None
+        if self.mount is not None and self.mounted_by_us:
+            res = remote_mounts.unmount(self.mount["id"])
+            if res["success"]:
+                self.log.add(f"unmounted {self.mount['name']}")
+            else:
+                self.log.add("unmount failed: " + str(res.get("error_context", {}).get("detail", "")))
+                return "unmount_failed"
+        if self.woke and self.cfg.get("shutdown") and self.mount is not None:
+            reason = self._shutdown()
+        elif self.woke:
+            self.log.add("shutdown is off for this task - the server stays on")
+        return reason
+
+    def _shutdown(self) -> str | None:
+        host = self.mount["host"]
+        key = remote_mounts._ssh_key_path(self.cfg["ssh_key_user"])
+        if key is None:
+            self.log.add(f"account {self.cfg['ssh_key_user']} has no SSH key - cannot shut {host} down")
+            return "shutdown_failed"
+        self.log.add(f"shutting {host} down over SSH as {self.cfg['ssh_user']}")
+        ok, detail = remote_power.ssh_shutdown(host, self.cfg["ssh_user"], self.cfg["ssh_port"], key)
+        if not ok:
+            self.log.add("shutdown command failed: " + detail)
+            return "shutdown_failed"
+        gone = remote_power.wait_for(lambda: not remote_power.host_up(host, self.ports), SHUTDOWN_CONFIRM_SECONDS,
+                                     interval=5, sleep=self.sleep, clock=self.clock)
+        if gone:
+            self.log.add(f"{host} is down")
+            return None
+        self.log.add(f"{host} still answers {SHUTDOWN_CONFIRM_SECONDS} s after the shutdown command")
+        return "shutdown_failed"
+
+
+# --------------------------------------------------------------------------
+# entry point
+# --------------------------------------------------------------------------
+
+
+def run_task(task_id: str, sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> int:
+    task = scheduler.get_task(task_id)
+    if task is None:
+        print(f"task {task_id} does not exist", file=sys.stderr)
+        return 1
+    log = Log()
+    started = _now_iso()
+    base = {"started": started}
+
+    lock_path = os.path.join(LOCK_DIR, f"nas-monitor-task-{task_id}.lock")
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        log.add("a previous run of this task is still going - this start is skipped")
+        _append_run(task_id, {**base, "finished": _now_iso(), "status": "skipped", "reason": "already_running", "output": log.tail()})
+        os.close(lock_fd)
+        return 0
+
+    _append_run(task_id, {**base, "status": "running", "output": ""})
+    deadline = clock() + task["timeout_minutes"] * 60
+    status, reason = "ok", ""
+    routine: RemoteRoutine | None = None
+    finished_early = {"done": False}
+
+    def on_term(signum, frame):
+        raise Aborted()
+
+    old = signal.signal(signal.SIGTERM, on_term)
+
+    def finish_before_reboot() -> None:
+        finished_early["done"] = True
+        _append_run(task_id, {**base, "finished": _now_iso(), "status": "ok", "reason": "", "output": log.tail()})
+
+    try:
+        if task["kind"] == "rsync":
+            if task.get("remote"):
+                routine = RemoteRoutine(task, log, sleep=sleep, clock=clock)
+                routine.start()
+            do_rsync(task, log, deadline)
+        elif task["kind"] == "command":
+            do_command(task, log, deadline)
+        else:
+            do_system(task, log, deadline, finish_before_reboot)
+    except StepFailed as exc:
+        status, reason = ("timeout" if exc.reason == "timeout" else "failed"), exc.reason
+    except Aborted:
+        status, reason = "failed", "aborted"
+        log.add("stopped by request")
+    except Exception as exc:  # never leave a run without a verdict
+        status, reason = "failed", "internal_error"
+        log.add(f"unexpected error: {exc!r}")
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if routine is not None:
+            try:
+                bad = routine.finish()
+            except Exception as exc:
+                log.add(f"clean-up error: {exc!r}")
+                bad = "internal_error"
+            if bad and status == "ok":
+                status, reason = "failed", bad
+            elif bad:
+                log.add(f"(clean-up problem: {bad})")
+        signal.signal(signal.SIGTERM, old)
+        if finished_early["done"] and status != "ok":
+            # the restart was announced as done but then failed: replace that verdict
+            runs = scheduler.load_runs(task_id)
+            state_store.save(scheduler.run_file(task_id), {"runs": runs[:-1]})
+            finished_early["done"] = False
+        if not finished_early["done"]:
+            _append_run(task_id, {**base, "finished": _now_iso(), "status": status, "reason": reason, "output": log.tail()})
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+    return 0 if status == "ok" else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) != 1 or not scheduler._ID_RE.match(argv[0]):
+        print("usage: python -m nas_monitor.task_runner <task id>", file=sys.stderr)
+        return 2
+    return run_task(argv[0])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

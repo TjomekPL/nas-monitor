@@ -1,0 +1,1775 @@
+/* ---------------------------------------------------------------------
+   Design tokens
+   Light: soft graphite off-white, never stark #fff for the page bg.
+   Dark: deep graphite, never pure #000 - both stay a touch cool/neutral
+   rather than warm, fitting a technical control-panel subject. Accent is
+   a steel-blue, deliberately distinct from the ok/warn/crit traffic-light
+   trio used for health status, so "primary action" never reads as
+   "everything is fine".
+   ------------------------------------------------------------------- */
+
+/* UI scale - three presets, labeled 80/100/120 as reference points
+   (his own words) rather than literal browser-zoom percentages. His
+   real report after the first pass: at the "100%" option the app's
+   own actual base typography (every table cell, label, and pill
+   throughout style.css hardcodes something in the 12-14px range - not
+   a zoom artifact, just genuinely small by design) read as too small
+   compared to a normal comfortable reading size (his reference: this
+   chat window's own text). Rather than only changing what "100%"
+   happens to render as, this bakes a real, permanent size increase
+   into the actual default (unconditional, not tied to the attribute -
+   this is now just what the app looks like), and 80%/120% keep the
+   same relative relationship to that comfortable baseline instead of
+   to old, too-small metrics.
+   Revised again [stated]: all three trimmed a further flat 10% off
+   their then-current rendered size (1.15/0.92/1.38 -> 1.035/0.828/
+   1.242) - computed and written as single flat zoom values below, not
+   as a second stacked scaling rule on top of the old ones, per his
+   explicit "bez skalowania" reminder (no compounding/hidden layers -
+   whatever a preset renders as should be readable directly off its
+   own zoom value here). `zoom` (not a transform) so layout reflows
+   properly instead of just visually scaling with leftover/clipped
+   whitespace. html[data-ui-scale] is set as early as possible (an
+   inline <head> script, same timing as the dark-theme default) so
+   there's no flash of the wrong size on load. */
+html { zoom: 1.035; }
+html[data-ui-scale="80"] { zoom: 0.828; }
+html[data-ui-scale="120"] { zoom: 1.242; }
+
+:root,
+:root[data-theme="light"] {
+  --bg: #f0f2f1;
+  --surface: #ffffff;
+  --surface-2: #f6f7f6;
+  --border: #dce1de;
+  --text: #191d1b;
+  --text-muted: #5c645e;
+  --mono-bg: #eaece9;
+  --shadow: 0 1px 2px rgba(25, 29, 27, 0.04), 0 4px 14px rgba(25, 29, 27, 0.06);
+
+  --accent: #3a6ea5;
+  --accent-contrast: #ffffff;
+
+  --ok: #1f7a4d;
+  --ok-bg: #e5f4ec;
+  --warn: #c2540a;
+  --warn-bg: #fbf0dc;
+  --crit: #a2312a;
+  --crit-bg: #fbe8e6;
+  --unknown: #6a6d68;
+  --unknown-bg: #ececea;
+  /* Real report: the boot-disk highlight (reusing --crit-bg, the same
+     red background used for critical status everywhere else) read
+     fine in dark mode but looked wrong/off in light mode - a plain
+     desaturated gray reads as "this one's different/set aside"
+     without implying anything is actually wrong with it, which red
+     does. Dark mode keeps the red (--boot-disk-bg set again, to
+     --crit-bg, in the dark block below) since he said that one
+     already looked right. */
+  --boot-disk-bg: var(--unknown-bg);
+}
+
+:root[data-theme="dark"] {
+  --bg: #14171a;
+  --surface: #1b1f23;
+  --surface-2: #22262a;
+  --border: #2e3338;
+  --text: #e7e9e6;
+  --text-muted: #9aa09b;
+  --mono-bg: #202428;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 6px 20px rgba(0, 0, 0, 0.28);
+
+  --accent: #7fa8d6;
+  --accent-contrast: #0e1418;
+
+  --ok: #5fcf93;
+  --ok-bg: #172922;
+  --warn: #e0ac47;
+  --warn-bg: #2b2312;
+  --crit: #e8756d;
+  --crit-bg: #2c1815;
+  --unknown: #a3a69c;
+  --unknown-bg: #23251d;
+  --boot-disk-bg: var(--crit-bg);
+}
+
+/* Falls back to the OS preference only until the person picks explicitly
+   (see dashboard.js) - data-theme above always wins once set. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #14171a;
+    --surface: #1b1f23;
+    --surface-2: #22262a;
+    --border: #2e3338;
+    --text: #e7e9e6;
+    --text-muted: #9aa09b;
+    --mono-bg: #202428;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 6px 20px rgba(0, 0, 0, 0.28);
+    --accent: #7fa8d6;
+    --accent-contrast: #0e1418;
+    --ok: #5fcf93;
+    --ok-bg: #172922;
+    --warn: #e0ac47;
+    --warn-bg: #2b2312;
+    --crit: #e8756d;
+    --crit-bg: #2c1815;
+    --unknown: #a3a69c;
+    --unknown-bg: #23251d;
+    --boot-disk-bg: var(--crit-bg);
+  }
+}
+
+* { box-sizing: border-box; }
+
+html { color-scheme: light dark; }
+
+/* Real report: the login page (nothing on it but one centered card)
+   was still scrollable by a noticeable amount. Root cause: `.login-
+   wrap` centered its card using `min-height: 100vh`, but `vh` units
+   and CSS `zoom` (used for the UI-scale setting above) don't compose
+   cleanly in every browser - the box gets laid out against the
+   UNzoomed viewport height, then rendered at zoom scale, ending up
+   visibly taller than the actual visible viewport. Percentage
+   heights don't have that ambiguity (they resolve through the normal
+   box model against their ancestor, which zooms consistently
+   alongside everything else) - html/body given an explicit 100%
+   height chain here so `.login-wrap` can use `min-height: 100%`
+   instead of `100vh`.  */
+html, body { height: 100%; }
+
+body {
+  margin: 0;
+  font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.45;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.mono {
+  font-family: "SF Mono", "Cascadia Code", Consolas, monospace;
+  background: var(--mono-bg);
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 0.9em;
+}
+
+/* ---------------------------------------------------------------------
+   Shell - centered column, header spans full width above it
+   ------------------------------------------------------------------- */
+
+.top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 22px max(24px, calc((100% - 1080px) / 2));
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  position: relative;
+  overflow: hidden;
+  /* Photo background + a fixed dark gradient scrim on top - the gradient
+     is deliberately NOT theme-dependent (always dark) because it exists
+     purely to guarantee the always-light header text stays readable
+     against whatever part of the photo shows through, in both themes.
+     background-size:cover + a left-weighted position keeps the lit
+     drive bay in frame at any viewport width, since a wide/short header
+     strip only ever shows a horizontal slice of the source photo. */
+  background-image:
+    linear-gradient(100deg, rgba(8, 12, 18, 0.86) 0%, rgba(8, 12, 18, 0.62) 45%, rgba(8, 12, 18, 0.78) 100%),
+    url("img/header-bg.jpg");
+  background-size: cover;
+  background-position: left 30%;
+  background-repeat: no-repeat;
+  color: #f2f4f6;
+}
+
+.top h1,
+.top .subtitle,
+.top .refresh-info,
+.top .lang-toggle,
+.top .theme-toggle {
+  color: #f2f4f6;
+}
+.top .subtitle,
+.top .refresh-info { color: rgba(242, 244, 246, 0.75); }
+.top .lang-toggle,
+.top .theme-toggle {
+  border-color: rgba(242, 244, 246, 0.35);
+  background: rgba(20, 24, 30, 0.35);
+}
+.top .lang-toggle:hover,
+.top .theme-toggle:hover {
+  background: rgba(242, 244, 246, 0.14);
+  border-color: rgba(242, 244, 246, 0.6);
+}
+
+h1 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -0.01em; }
+.subtitle { margin: 4px 0 16px; color: var(--text-muted); font-size: 13.5px; }
+
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.refresh-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  font-family: "SF Mono", Consolas, monospace;
+  white-space: nowrap;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex-shrink: 0;
+  animation: breathe 3s ease-in-out infinite;
+}
+.dot.stale { background: var(--crit); animation: none; }
+
+@keyframes breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.theme-toggle:hover { border-color: var(--accent); }
+.theme-toggle svg { width: 16px; height: 16px; }
+
+.lang-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.lang-toggle:hover { border-color: var(--accent); }
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 max(24px, calc((100% - 1080px) / 2));
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+/* His explicit ask: a disk/array problem should be visible right after
+   logging in, not only discoverable by clicking into the Disks tab.
+   Full-width, above the tabs, persists across tab switches for as long
+   as the condition holds (refresh() re-evaluates it every poll) -
+   deliberately not a dismissible toast, since the problem itself isn't
+   momentary. .crit wins over .warn when both are present at once. */
+.health-alert {
+  padding: 10px max(24px, calc((100% - 1080px) / 2));
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+}
+.health-alert.warn { background: var(--warn-bg); color: var(--warn); }
+.health-alert.crit { background: var(--crit-bg); color: var(--crit); }
+
+.tab-btn {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 12px 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tab-btn:hover { color: var(--text); }
+.tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+.tab-panel { display: none; }
+.tab-panel.active { display: block; }
+
+main {
+  max-width: 1080px;
+  margin: 0 auto;
+  /* bottom padding leaves room for the fixed statusbar so the last card
+     row never sits under it */
+  padding: 8px 24px 92px;
+}
+
+/* ---------------------------------------------------------------------
+   Statusbar - fixed footer, live CPU/disk/network readout, visible on
+   every tab (it lives outside <main>, not inside any .tab-panel, so
+   switching tabs never remounts or interrupts it)
+   ------------------------------------------------------------------- */
+
+.statusbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -1px 3px rgba(0, 0, 0, 0.06);
+}
+
+.statusbar-inner {
+  display: flex;
+  align-items: stretch;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+.statusbar-stats {
+  display: flex;
+}
+
+.statusbar-seg {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 18px;
+  border-right: 1px solid var(--border);
+  color: var(--text-muted);
+  overflow: hidden;
+}
+.statusbar-stats .statusbar-seg:first-child { padding-left: 0; }
+.statusbar-stats .statusbar-seg { flex-shrink: 0; } /* never squeeze below
+  the value's reserved ch width - if it doesn't fit, the breakpoints
+  below remove a whole segment instead of letting this one get squashed */
+.statusbar-seg svg { width: 16px; height: 16px; flex-shrink: 0; }
+
+.statusbar-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+  min-width: 0;
+}
+.statusbar-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.statusbar-value {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  display: inline-block; /* min-width below only applies to a box, not
+    an inline span - without this the reserved width is ignored */
+  /* .mono (applied in the HTML for the monospace digits) also carries a
+     pill look - background/padding/rounded corners - meant for inline
+     code snippets elsewhere in the app. Cancel that here: keep the
+     monospace font only, no pill background behind every number. */
+  background: none;
+  padding: 0;
+  border-radius: 0;
+}
+/* Each value gets a reserved width sized for its own worst case, in ch
+   (they're all .mono, so 1ch = 1 fixed-width monospace digit) - not one
+   shared number for every segment. CPU/Memory can only ever say
+   "100.0%" (6 chars); Disk/Network can say up to
+   "R 999.9 GiB/s/W 999.9 GiB/s" (~27 chars), so they get their own,
+   larger reservation. This is what actually stops reflow - the earlier
+   fixed-flex-basis-on-the-segment attempt was sized by guesswork and
+   too narrow for the disk/network worst case, which is why real values
+   were getting clipped instead of the columns just staying put. */
+#stat-cpu-val, #stat-mem-val { min-width: 6ch; }
+#stat-disk-val, #stat-net-val { min-width: 27ch; }
+
+.statusbar-value .up,
+.statusbar-value .down {
+  /* "R"/"W" and "↑"/"↓" are two independent numbers sharing one line -
+     the outer span's reserved width (below) only pins the *total* box,
+     it does nothing for where "/" and the second number sit inside it.
+     Without their own reserved width, a short "R 0 B/s" left the "/W..."
+     sitting right up against it, while a long "R 128.4 MiB/s" pushed
+     "/W..." further right - exactly the left-right jitter reported.
+     Each half now reserves its own fixed width instead, so "/" (and
+     the second number after it) always starts at the same spot
+     regardless of what the first number says. */
+  display: inline-block;
+  min-width: 13ch; /* "R 999.9 GiB/s" / "↑ 999.9 GiB/s" - longest realistic case */
+}
+.statusbar-value .up { color: var(--ok); }
+.statusbar-value .down { color: var(--warn); }
+.statusbar-value .sep { color: var(--text-muted); font-weight: 400; padding: 0 2px; }
+.statusbar-value .unit { color: var(--text-muted); font-weight: 400; }
+
+.statusbar-spacer { flex: 1; }
+
+.statusbar-live {
+  border-right: none;
+  padding-right: 0;
+  font-size: 11px;
+  font-family: "SF Mono", Consolas, monospace;
+  flex: 0 0 90px; /* static text (dot + "na żywo"/"live") that never
+    changes at runtime, but PL/EN differ in length - fixed so switching
+    language doesn't nudge anything else in the bar */
+}
+.statusbar-version {
+  font: inherit;
+  background: none;
+  border: none;
+  border-right: 1px solid var(--border);
+  cursor: pointer;
+  font-size: 11px;
+  padding: 5px 14px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  flex: 0 0 150px; /* fixed so the "aktualizacja"/version text swap
+    doesn't nudge the live indicator next to it */
+}
+.statusbar-version-row {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+}
+.statusbar-version:hover { color: var(--text); }
+.statusbar-version .update-pending { color: var(--warn); font-weight: 700; }
+.statusbar-live .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  display: inline-block;
+}
+/* statusbar-live's own dot is a plain live indicator, not the connection
+   dot's blink animation - stays solid so it doesn't compete visually
+   with three numbers updating every couple seconds right next to it */
+
+/* ---------------------------------------------------------------------
+   Progressive hide as the window narrows - network throughput and the
+   live indicator matter most on a NAS dashboard and are never hidden;
+   everything else drops in this order as space runs out: version,
+   then memory, then CPU, then disk. Each breakpoint is sized so the
+   remaining segments still fit within max-width:1080's padded width
+   without triggering the overflow-x scroll below.
+   ------------------------------------------------------------------- */
+@media (max-width: 1040px) {
+  .statusbar-version { display: none; }
+}
+@media (max-width: 900px) {
+  #stat-mem { display: none; }
+}
+@media (max-width: 760px) {
+  #stat-cpu { display: none; }
+}
+@media (max-width: 620px) {
+  #stat-disk { display: none; }
+}
+
+@media (max-width: 640px) {
+  .statusbar-inner { padding: 0 12px; overflow-x: auto; }
+  .statusbar-seg { padding: 7px 12px; }
+}
+
+h2 {
+  font-size: 14px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  margin: 32px 0 14px;
+}
+
+/* ---------------------------------------------------------------------
+   Cards
+   ------------------------------------------------------------------- */
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 14px;
+}
+/* `gap` above only spaces cards WITHIN one .cards grid - a real report
+   showed no breathing room at all between two separate .cards blocks
+   stacked one after another (Network tab: the Overview card group,
+   then a second .cards group for interface cards, right underneath
+   with nothing between them). */
+.cards + .cards {
+  margin-top: 14px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px 18px;
+  box-shadow: var(--shadow);
+}
+/* His explicit ask: the grab cursor for a draggable card should only
+   show on its header row (name + status dot) - the card being
+   draggable as a WHOLE is unchanged, this is purely which part of it
+   visually invites picking it up. */
+.card[draggable="true"] .card-head { cursor: grab; }
+.card.boot-disk {
+  background: var(--boot-disk-bg);
+}
+.card.dragging {
+  opacity: 0.4;
+  cursor: grabbing;
+}
+
+section[data-section-id][draggable="true"] { cursor: default; }
+section[data-section-id][draggable="true"] > h2,
+section[data-section-id][draggable="true"] > .section-head {
+  cursor: grab;
+}
+section[data-section-id].dragging {
+  opacity: 0.4;
+  cursor: grabbing;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.card-head .name { font-weight: 600; font-size: 15px; }
+.card-head .level,
+.card-head .model {
+  color: var(--text-muted);
+  font-size: 13px;
+  margin-left: auto;
+}
+.card-head .model {
+  /* Reserves room for 2 lines always, regardless of whether this
+     particular model name is short enough to fit on one - without
+     this, a short model name ("SSDPR-CX400-256-G2", one line) made
+     its whole card noticeably shorter than a neighbor with a
+     longer/wrapping one ("Samsung SSD 980" / "500GB", two lines),
+     since the card-head row's height simply follows its tallest
+     child. Clamped at 2 lines with an ellipsis for the rare model
+     name that would need a third. */
+  max-width: 130px;
+  text-align: right;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.3;
+  min-height: calc(1.3em * 2);
+}
+
+.badge {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.badge.ok { background: var(--ok); }
+.badge.warning { background: var(--warn); }
+.badge.critical { background: var(--crit); }
+.badge.unknown { background: var(--unknown); }
+/* An array actively rebuilding onto a replacement disk (not just any
+   sync - "recovery" specifically) is a more urgent moment than the
+   steady orange dot otherwise implies, easy to miss at a glance -
+   his explicit ask for it to blink during that window specifically. */
+.badge.recovering {
+  animation: badge-recovery-blink 1.1s ease-in-out infinite;
+}
+@keyframes badge-recovery-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+.recovery-active { color: var(--crit) !important; font-weight: 650; }
+.usage-bar { margin: 2px 0 10px; }
+.usage-bar-track {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.usage-bar-fill {
+  height: 100%;
+  border-radius: 4px;
+  transition: width 0.3s ease;
+}
+.usage-bar-fill.ok { background: var(--ok); }
+.usage-bar-fill.warning { background: var(--warn); }
+.usage-bar-fill.critical { background: var(--crit); }
+.usage-bar-label {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  row-gap: 6px;
+  column-gap: 12px;
+  margin: 0;
+  font-size: 13px;
+}
+.facts > div { display: contents; }
+.facts dt { color: var(--text-muted); }
+.facts dd { margin: 0; text-align: right; }
+
+.progress-row { display: none; }
+.progress-row.visible { display: contents; }
+
+.error {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  color: var(--crit);
+  display: none;
+}
+.error.visible { display: block; }
+
+.degraded-banner {
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: var(--warn-bg);
+  color: var(--warn);
+  display: none;
+}
+.degraded-banner.visible { display: block; }
+
+.empty-state {
+  color: var(--text-muted);
+  font-size: 14px;
+  padding: 20px 0;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 32px 0 14px;
+}
+.section-head h2 { margin: 0; }
+
+.btn-primary {
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border: none;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-primary:hover { filter: brightness(1.08); }
+.btn-primary:disabled { opacity: 0.6; cursor: default; }
+.btn-primary.danger { background: var(--crit); }
+
+/* ---------------------------------------------------------------------
+   Tables (users, shares)
+   ------------------------------------------------------------------- */
+
+.user-table table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  font-size: 13.5px;
+  box-shadow: var(--shadow);
+}
+.user-table th {
+  text-align: left;
+  padding: 10px 14px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-weight: 650;
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.user-table td {
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+}
+.disk-row-member td:first-child {
+  padding-left: 32px;
+  position: relative;
+}
+.disk-row-member td:first-child::before {
+  content: "\21b3";
+  position: absolute;
+  left: 12px;
+  color: var(--text-muted);
+}
+.disk-row-array {
+  background: var(--table-row-highlight, rgba(127, 127, 127, 0.06));
+}
+.disk-row-array td:first-child {
+  font-weight: 700;
+}
+/* System disk - his explicit ask: visible but always first, lightly
+   distinguished so it's never mistaken for a manageable data disk at
+   a glance, using the same "danger" red family as everywhere else
+   critical status is shown rather than inventing a new color. */
+.disk-row-boot {
+  background: var(--boot-disk-bg);
+}
+.disk-row-boot td:first-child {
+  font-weight: 700;
+}
+.share-group-table {
+  table-layout: fixed;
+}
+.share-group-table .path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.user-table td.comment {
+  /* Truncates with an ellipsis instead of wrapping (his preference) -
+     the full text is still available via the title tooltip set in JS.
+     table-layout:fixed on .share-group-table (see buildShareTable) is
+     what actually keeps this column - and its neighbors - a
+     consistent width across every group's table; this alone only
+     stops one single long comment from stretching its own row. */
+  max-width: 0; /* with table-layout:fixed, forces the column to respect the <colgroup> width instead of the content's natural size */
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.share-group {
+  margin-bottom: 20px;
+}
+.share-group:last-child {
+  margin-bottom: 0;
+}
+.share-group h3 {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin: 0 0 8px;
+}
+.share-group details > summary {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-bottom: 8px;
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.share-group details > summary::-webkit-details-marker { display: none; }
+.share-group details > summary::before {
+  content: "\25b6";
+  font-size: 9px;
+  transition: transform 0.15s ease;
+}
+.share-group details[open] > summary::before {
+  transform: rotate(90deg);
+}
+.share-group-warning {
+  color: var(--crit) !important;
+}
+.share-group details > summary:hover {
+  color: var(--text);
+}
+
+.pill {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Column widths that don't visibly reflow as content changes - e.g.
+   the SMB pill going from "tak"/"yes" to "wyłączone"/"disabled", or the
+   toggle button switching between "Wyłącz"/"Włącz" ("Disable"/"Enable"),
+   which differ just enough in length to shift the whole row otherwise. */
+#users-container .smb-cell { min-width: 110px; }
+#users-container .row-actions { min-width: 200px; }
+.pill-ok { background: var(--ok-bg); color: var(--ok); }
+.pill-warn { background: var(--warn-bg); color: var(--warn); }
+.pill-neutral { background: var(--unknown-bg); color: var(--unknown); }
+.pill-crit { background: var(--crit-bg); color: var(--crit); }
+
+.chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+.chip {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-family: "SF Mono", "Cascadia Code", Consolas, monospace;
+  background: var(--mono-bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  cursor: pointer;
+}
+.chip-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.chip:hover { border-color: var(--accent); }
+
+.row-actions { white-space: nowrap; text-align: right; }
+.link-btn {
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-size: 12.5px;
+  cursor: pointer;
+  padding: 2px 6px;
+  font-weight: 600;
+  border-radius: 4px;
+}
+.link-btn:hover { text-decoration: underline; }
+.link-btn.danger { color: var(--crit); }
+.link-btn:disabled {
+  color: var(--text-muted);
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.link-btn:disabled:hover { text-decoration: none; }
+
+.display-name {
+  font-weight: 600;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#users-container .display-name {
+  cursor: help;
+  border-bottom: 1px dotted var(--text-muted);
+  width: fit-content;
+}
+
+.perm-tag {
+  display: inline-block;
+  margin: 0 6px 2px 0;
+  font-size: 12.5px;
+}
+.perm-tag.perm-rw { color: var(--ok); }
+.perm-tag.perm-ro { color: var(--accent); }
+.perm-tag.perm-na { color: var(--crit); }
+.username.sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+/* ---------------------------------------------------------------------
+   Dialogs
+   ------------------------------------------------------------------- */
+
+dialog {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 22px 24px;
+  background: var(--surface);
+  color: var(--text);
+  width: min(420px, 90vw);
+  box-shadow: var(--shadow);
+}
+dialog::backdrop { background: rgba(10, 12, 11, 0.45); }
+dialog h3 { margin: 0 0 16px; font-size: 17px; }
+
+/* Repair-array dialog - one guided screen for swapping a disk (his
+   explicit ask, after a per-member "Detach" button in the raw-disks
+   table invited pulling a disk before a replacement was lined up, and
+   the previous inline picker silently did nothing on pick for him). */
+#raid-repair-members { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; }
+.raid-repair-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.raid-repair-row:last-child { border-bottom: none; }
+.raid-repair-picker { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.raid-repair-picker select { max-width: 220px; }
+
+.account-section {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.account-section h4 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+/* Compact two-line "Aktualizacje" summary (his explicit ask: the
+   previous two-section, two-column layout was cluttered - "straszny
+   pieprznik" - and the manual "check" buttons were redundant since
+   both system and app updates already check themselves periodically
+   in the background). One label + status text + an install button
+   that only appears once there's actually something to install. */
+.update-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+}
+.update-row-status { flex: 1; font-size: 13px; }
+.update-row-status.update-pending { color: var(--warn); font-weight: 600; }
+
+/* Updates tab: app card, system package table, live console. */
+.updates-card { margin-bottom: 14px; }
+.updates-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.updates-card .form-error:empty { display: none; }
+.updates-card-head h3 { margin: 0; font-size: 15px; }
+.updates-card-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.updates-table-wrap {
+  max-height: 340px;
+  overflow-y: auto;
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.updates-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.updates-table th,
+.updates-table td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+.updates-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.updates-table tr:last-child td { border-bottom: none; }
+.updates-table .col-check { width: 32px; }
+.updates-version { color: var(--text-muted); font-size: 12px; word-break: break-all; }
+.updates-security-tag {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--warn);
+  border: 1px solid var(--warn);
+}
+.updates-console {
+  height: 300px;
+  overflow-y: auto;
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  background: #11151a;
+  color: #d6dde5;
+  border-radius: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.updates-console:empty::before {
+  content: attr(data-placeholder);
+  color: #7d8793;
+}
+
+.deployments-cell {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.deployment-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.deployment-pill.current { background: var(--ok-bg); color: var(--ok); }
+.deployment-pill.stale { background: var(--crit-bg); color: var(--crit); }
+.deployment-pill button {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 50%;
+  opacity: 0.7;
+}
+.deployment-pill button:hover { opacity: 1; background: rgba(0, 0, 0, 0.08); }
+
+.permissions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+  overflow-x: visible; /* explicit, so overflow-y:auto doesn't implicitly
+    force overflow-x to "auto" too (a CSS quirk: setting only one axis to
+    a scrolling value computes the other to auto as well) - that was
+    clipping the focus outline / native option-list highlight on the
+    permission <select> elements at the row's right edge */
+  padding-right: 2px; /* room for the focus outline itself */
+}
+.permission-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.remove-grant-btn {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  font-size: 15px;
+  line-height: 1;
+}
+.permission-info {
+  flex: 1;
+  min-width: 0; /* required for text-overflow:ellipsis to work inside a flex child */
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.permission-user {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.permission-select {
+  flex-shrink: 0;
+  width: auto !important;
+  margin-top: 0 !important;
+  font-size: 12.5px !important;
+  padding: 4px 6px !important;
+}
+.permission-select:focus-visible {
+  /* Renders the focus ring INSIDE the element's own box instead of
+     bleeding outward past it - a real report showed it still getting
+     clipped at a scrolling container's edge even with the container's
+     own overflow-x/padding fix above (that fix wasn't reliable enough
+     on its own - this one can't be clipped by an ancestor at all,
+     since it never leaves the element's own box in the first place). */
+  outline-offset: -2px;
+}
+
+.groups-checklist,
+#share-users-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+form label {
+  display: block;
+  font-size: 13px;
+  color: var(--text-muted);
+  margin-bottom: 12px;
+}
+form input[type="text"],
+form input[type="password"],
+form input[type="number"],
+form select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 14px;
+  box-sizing: border-box;
+}
+/* The hostname editor lives directly on the Overview card, not inside
+   a <form> - the selector above never matched it, so it fell back to
+   the browser's completely unstyled default input (real report: "ledwo
+   widoczna czcionka" - barely visible text, no theme colors at all).
+   Given its own full block below the facts list (not squeezed inline
+   next to a <dt>/<dd> pair anymore either - a real report that the
+   hostname text itself didn't fit in that cramped space). */
+.hostname-edit-row {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.hostname-input {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 14px;
+  box-sizing: border-box;
+}
+form fieldset {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+form legend {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 0 4px;
+}
+form label.inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.label-text { display: inline-block; }
+
+.field-hint {
+  display: block;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-weight: normal;
+  margin-top: 3px;
+  min-height: 14px;
+}
+
+.form-error {
+  color: var(--crit);
+  font-size: 13px;
+  min-height: 18px;
+  margin: 4px 0 8px;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 6px;
+}
+.dialog-actions button[type="button"] {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 14px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+/* ---------------------------------------------------------------------
+   Toasts
+   ------------------------------------------------------------------- */
+
+#toast-container {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 1000;
+  max-width: 340px;
+}
+
+.toast {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--ok);
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 13.5px;
+  box-shadow: var(--shadow);
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.toast.visible { opacity: 1; transform: translateY(0); }
+.toast-error { border-left-color: var(--crit); }
+
+/* ---------------------------------------------------------------------
+   Operations log
+   Collapsed by default - a short "what happened" header + status pill,
+   not a wall of raw output. Full detail (error text, command output)
+   only appears once a row is expanded, and can be copied from there.
+   ------------------------------------------------------------------- */
+
+.log-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 14px;
+  margin: 0 0 16px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.log-toolbar-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+}
+.log-toolbar-field .label-text { color: var(--text-muted); font-size: 11.5px; }
+.log-toolbar-field input {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+.log-max-field input { width: 90px; }
+
+.log-list { display: flex; flex-direction: column; gap: 8px; }
+
+.log-entry {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.log-entry-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: none;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+}
+.log-entry-head:hover { background: var(--surface-2); }
+
+.log-summary { flex: 1; font-size: 13.5px; }
+.log-time { color: var(--text-muted); font-size: 12px; white-space: nowrap; }
+.log-chevron {
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+  font-size: 11px;
+}
+.log-entry.expanded .log-chevron { transform: rotate(-180deg); }
+
+.log-entry-body {
+  display: none;
+  padding: 0 14px 14px;
+  border-top: 1px solid var(--border);
+}
+.log-entry.expanded .log-entry-body { display: block; padding-top: 12px; }
+
+.log-message {
+  background: var(--mono-bg);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0 0 8px;
+  max-height: 320px;
+  overflow: auto;
+}
+
+/* ---------------------------------------------------------------------
+   Pending network-change confirm banner
+   ------------------------------------------------------------------- */
+
+.pending-change-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn);
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin: 0 0 16px;
+  font-size: 13.5px;
+}
+.pending-change-banner button { margin-left: auto; }
+
+.confirm-message {
+  white-space: pre-line;
+  font-size: 14px;
+  line-height: 1.5;
+  margin: 0 0 4px;
+}
+
+/* ---------------------------------------------------------------------
+   Login page
+   ------------------------------------------------------------------- */
+
+.login-wrap {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  box-sizing: border-box;
+}
+.login-card {
+  position: relative;
+  width: 100%;
+  max-width: 340px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 28px 26px;
+  box-shadow: var(--shadow);
+}
+.login-card h1 {
+  margin: 0 0 22px;
+  font-size: 22px;
+  text-align: center;
+}
+.login-card .btn-primary { width: 100%; margin-top: 6px; }
+
+#login-blade {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 56px;
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, transparent, #fff6ea 20%, #fff6ea 80%, transparent);
+  box-shadow: 0 0 8px #fff6ea, 0 0 20px #ffa030, 0 0 40px #ff8c1a, 0 0 65px #ff6a00, 0 0 95px #ff5500;
+  offset-anchor: 50% 50%;
+  offset-rotate: auto;
+  offset-distance: 0%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ---------------------------------------------------------------------
+   Quality floor: focus visibility, reduced motion, small screens
+   ------------------------------------------------------------------- */
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot { animation: none; }
+  body, .btn-primary, .link-btn { transition: none; }
+  .toast { transition: none; }
+}
+
+@media (max-width: 640px) {
+  .top {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 18px 16px;
+    /* taller header on mobile (stacked) shows more vertical slice of the
+       photo - shift the anchor up so the darkest corner (best text
+       contrast) stays behind the title instead of the brighter mid-photo
+       glow drifting into view */
+    background-position: left top;
+  }
+  main { padding: 8px 16px 76px; }
+  .tabs { padding: 0 8px; }
+  .groups-checklist, #share-users-checklist { max-height: 120px; }
+  .log-toolbar { flex-direction: column; align-items: stretch; }
+  .log-time { display: none; }
+}
+
+/* ---- RAID creation wizard ------------------------------------------ */
+dialog.raid-wizard { width: min(880px, 94vw); }
+.wiz-steps { display: flex; gap: 6px; list-style: none; margin: 0 0 14px; padding: 0; counter-reset: wiz; }
+.wiz-steps li {
+  flex: 1; text-align: center; font-size: 13px; padding: 7px 4px; border-radius: 8px;
+  background: var(--surface-2); color: var(--text-muted); counter-increment: wiz;
+}
+.wiz-steps li::before { content: counter(wiz) ". "; }
+.wiz-steps li.active { background: var(--accent); color: var(--accent-contrast); font-weight: 600; }
+.wiz-steps li.done { color: var(--ok); }
+.wiz-body { display: flex; gap: 20px; align-items: flex-start; }
+.wiz-main { flex: 1 1 58%; min-width: 0; }
+.wiz-viz {
+  flex: 1 1 42%; min-width: 0; background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 12px; padding: 14px; position: sticky; top: 0;
+}
+.wiz-main section { display: flex; flex-direction: column; gap: 12px; }
+.wiz-disk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
+.wiz-disk-grid-small { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
+.wiz-disk {
+  display: flex; flex-direction: column; gap: 2px; padding: 10px 10px 10px 32px; position: relative;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--surface); cursor: pointer;
+}
+.wiz-disk input { position: absolute; left: 10px; top: 12px; margin: 0; }
+.wiz-disk small { color: var(--text-muted); font-size: 11px; overflow-wrap: anywhere; }
+.wiz-disk.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.wiz-level-list { display: flex; flex-direction: column; gap: 8px; }
+.wiz-level {
+  display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 10px 12px; font: inherit;
+  color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; cursor: pointer;
+}
+.wiz-level span { font-size: 12.5px; color: var(--text-muted); }
+.wiz-level small { font-size: 12px; color: var(--ok); }
+.wiz-level.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.wiz-level.disabled { opacity: 0.55; cursor: not-allowed; }
+.wiz-level.disabled small { color: var(--warn); }
+.wiz-option { display: flex; flex-direction: column; gap: 6px; }
+.wiz-option .inline { align-items: flex-start; }
+.wiz-summary { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
+.wiz-summary dt { color: var(--text-muted); }
+.wiz-summary dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.wiz-svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+.wiz-viz-empty { text-align: center; padding: 30px 0; }
+.wiz-disk-body { fill: var(--surface); stroke: var(--border); stroke-width: 1.5; }
+.wiz-disk-spare { stroke-dasharray: 4 3; stroke: var(--text-muted); }
+.wiz-viz { --wiz-f0: var(--accent); --wiz-f1: var(--ok); --wiz-f2: #b07cd6; --wiz-f3: #d9769a; }
+.wiz-blk-data { fill: var(--c, var(--accent)); }
+.wiz-blk-parity { fill: var(--warn); }
+.wiz-blk-mirror { fill: var(--surface-2); stroke: var(--c, var(--accent)); stroke-width: 1.4; }
+.wiz-blk-text { font-size: 11px; font-weight: 600; }
+.wiz-blk-text-data, .wiz-blk-text-parity { fill: var(--surface); }
+.wiz-blk-text-mirror { fill: var(--text); }
+.wiz-blk-text-muted { fill: var(--accent); }
+.wiz-blk-text-muted { font-size: 9px; }
+.wiz-disk-name { font-size: 10px; fill: var(--text); }
+.wiz-disk-size { font-size: 9px; fill: var(--text-muted); }
+.wiz-legend { display: flex; gap: 12px; justify-content: center; margin-top: 8px; font-size: 12px; color: var(--text-muted); }
+.wiz-swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+i.wiz-swatch.wiz-blk-mirror { border: 1.5px solid var(--c, var(--accent)); background: var(--surface-2); }
+i.wiz-swatch.wiz-blk-data { background: var(--c, var(--accent)); }
+i.wiz-swatch.wiz-blk-parity { background: var(--warn); }
+.wiz-facts { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.wiz-facts li { display: flex; justify-content: space-between; gap: 10px; border-top: 1px solid var(--border); padding-top: 4px; }
+@media (max-width: 720px) {
+  .wiz-body { flex-direction: column; }
+  .wiz-viz { position: static; width: 100%; box-sizing: border-box; order: -1; }
+  .wiz-steps li { font-size: 11px; }
+}
+label.inline.wiz-option { flex-direction: row; align-items: flex-start; gap: 8px; }
+.wiz-option .inline input[type="checkbox"] { margin-top: 3px; flex: none; }
+
+/* wizard visualisation: write animation + failure simulation */
+.wiz-blk-empty { fill: none; stroke: var(--border); stroke-width: 1; stroke-dasharray: 3 3; }
+.wiz-blk-text-empty { display: none; }
+.wiz-blk-new { stroke: var(--text); stroke-width: 2; animation: wiz-pulse 0.5s ease-out; }
+@keyframes wiz-pulse { from { opacity: 0.2; } to { opacity: 1; } }
+.wiz-disk-failed { fill: var(--surface-2); stroke: var(--crit); }
+.wiz-blk-rec { fill: none; stroke: var(--ok); stroke-width: 1.4; stroke-dasharray: 3 2; }
+.wiz-blk-text-rec { fill: var(--ok); }
+.wiz-blk-lost { fill: none; stroke: var(--crit); stroke-width: 1.4; }
+.wiz-blk-text-lost { fill: var(--crit); }
+.wiz-x { stroke: var(--crit); stroke-width: 2; stroke-linecap: round; opacity: 0.8; pointer-events: none; }
+.wiz-hit { cursor: pointer; outline: none; }
+.wiz-hit:hover, .wiz-hit:focus-visible { fill: var(--text) !important; fill-opacity: 0.06; }
+.wiz-viz-controls { display: flex; gap: 8px; justify-content: center; margin-top: 10px; flex-wrap: wrap; }
+.wiz-viz-btn { font: inherit; font-size: 12.5px; padding: 5px 12px; border-radius: 8px; cursor: pointer; color: var(--text); background: var(--surface); border: 1px solid var(--border); }
+.wiz-viz-btn:hover { border-color: var(--accent); }
+.wiz-viz-status { min-height: 2.6em; margin: 10px 0 0; font-size: 12.5px; text-align: center; color: var(--text-muted); }
+.wiz-viz-status.good { color: var(--ok); }
+.wiz-viz-status.bad { color: var(--crit); font-weight: 600; }
+.wiz-how { font-size: 12.5px; line-height: 1.5; color: var(--text-muted); margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--border); }
+@media (prefers-reduced-motion: reduce) { .wiz-blk-new { animation: none; } }
+
+/* RAID sync progress on the array card */
+.sync-bar { height: 6px; border-radius: 3px; background: var(--surface-2); border: 1px solid var(--border); margin-top: 6px; overflow: hidden; }
+.sync-bar-fill { height: 100%; background: var(--accent); transition: width 0.8s linear; }
+.sync-bar.recovery .sync-bar-fill { background: var(--crit); }
+.sync-detail { display: block; margin-top: 4px; font-size: 11.5px; font-weight: 400; color: var(--text-muted); }
+
+/* Groups tab: members as chips */
+.member-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.member-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px; border-radius: 999px; font-size: 12.5px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text); }
+.member-chip-x { border: 0; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 0 5px; border-radius: 999px; }
+.member-chip-x:hover { color: var(--crit); }
+.member-chip-add { padding: 2px 10px; cursor: pointer; border-style: dashed; color: var(--accent); font: inherit; font-size: 12.5px; }
+.member-chip-add:hover { border-color: var(--accent); }
+.member-none { color: var(--text-muted); font-size: 12.5px; }
+.member-picker { font: inherit; font-size: 12.5px; padding: 2px 6px; border-radius: 8px; }
+
+/* ---------------------------------------------------------------------
+   Summary tab: three side-by-side sections, live charts
+   ------------------------------------------------------------------- */
+.summary-sections {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  align-items: start;
+}
+.summary-col { display: flex; flex-direction: column; gap: 14px; min-height: 40px; }
+.summary-col .card { min-width: 0; }
+@media (max-width: 900px) {
+  .summary-sections { grid-template-columns: minmax(0, 1fr); }
+}
+.section-menu-btn {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 20px;
+  line-height: 1;
+  padding: 0 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.section-menu-btn:hover { color: var(--text); background: var(--surface-2); }
+.summary-sections .section-head { display: flex; align-items: center; margin-bottom: 10px; }
+
+.summary-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 200px;
+  max-width: 320px;
+  max-height: 60vh;
+  overflow: auto;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.summary-menu[hidden] { display: none; }
+.summary-menu label.inline { display: flex; align-items: center; gap: 6px; padding: 4px 0; cursor: pointer; }
+.summary-menu-title { font-size: 12px; color: var(--text-muted); margin-bottom: 6px; }
+
+.live-card .card-head { justify-content: space-between; }
+.live-card .live-val { font-variant-numeric: tabular-nums; font-weight: 600; }
+.live-card .live-val .up { color: var(--ok); }
+.live-card .live-val .down { color: var(--warn); }
+.live-card .live-val .sep { color: var(--text-muted); }
+.live-sub { font-weight: 400; font-size: 12px; color: var(--text-muted); }
+.chart-wrap { height: 64px; }
+svg.chart { width: 100%; height: 64px; display: block; }
+.chart-grid { stroke: var(--border); stroke-width: 1; vector-effect: non-scaling-stroke; stroke-dasharray: 3 3; }
+.chart-line { fill: none; stroke-width: 1.6; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.chart-area { stroke: none; opacity: 0.15; }
+.chart-line.s-cpu, .chart-line.s-mem { stroke: var(--accent); }
+.chart-area.s-cpu, .chart-area.s-mem { fill: var(--accent); }
+.chart-line.s-up { stroke: var(--ok); }
+.chart-line.s-down { stroke: var(--warn); }
+.chart-area.s-down { fill: var(--warn); }
+.chart-area.s-up { fill: var(--ok); }
+.chart-axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+
+/* <a> used as a button (backup download) */
+a.btn-primary { display: inline-block; text-decoration: none; }
+
+/* Share disk limit (quota) */
+.quota-input-row { display: flex; gap: 8px; align-items: center; }
+.quota-input-row input { flex: 1 1 auto; width: auto; min-width: 120px; margin-top: 0; }
+.quota-input-row select { flex: 0 0 96px; width: 96px; margin-top: 0; }
+#share-quota-enable-cmd {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  font-size: 12px;
+  background: var(--mono-bg);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  user-select: all;
+}
+.share-quota { margin-top: 4px; max-width: 260px; }
+.share-quota-text { margin-bottom: 2px; }
+
+/* Docker tab */
+#docker-logs-dialog { width: min(900px, 92vw); }
+#docker-logs-pre { height: 55vh; }
+.docker-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.docker-table th, .docker-table td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.docker-table thead th { color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.docker-name { font-weight: 600; }
+.docker-state { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.docker-state::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--text-muted); }
+.docker-state[data-state="running"]::before { background: var(--ok); }
+.docker-state[data-state="paused"]::before,
+.docker-state[data-state="restarting"]::before { background: var(--warn); }
+.docker-state[data-state="dead"]::before { background: var(--danger, #d9534f); }
+.docker-ports { display: flex; flex-wrap: wrap; gap: 6px; }
+.docker-port {
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: 12px;
+  text-decoration: none;
+  color: var(--accent, inherit);
+}
+a.docker-port:hover { border-color: var(--accent, var(--border)); }
+span.docker-port { color: var(--text-muted); }
+.docker-actions-cell { white-space: nowrap; text-align: right; }
+.docker-actions-cell .link-btn { margin-left: 10px; }
+
+/* ---------------------------------------------------------------------
+   Alerts tab
+   ------------------------------------------------------------------- */
+
+.tab-badge {
+  display: inline-block;
+  min-width: 18px;
+  margin-left: 7px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: center;
+  color: #fff;
+  background: var(--warn);
+}
+.tab-badge[data-severity="critical"] { background: var(--crit); }
+
+.alerts-banner { cursor: pointer; }
+.alerts-banner:hover { filter: brightness(0.97); }
+
+.alerts-card { margin-bottom: 14px; }
+.alerts-card .form-error:empty { display: none; }
+.alerts-card h4 { margin: 14px 0 6px; font-size: 13.5px; }
+.alerts-card > .subtitle { margin: 4px 0 6px; }
+.alerts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 0 14px;
+}
+.health-block + .health-block { margin-top: 18px; padding-top: 4px; border-top: 1px solid var(--border); }
+.health-block .update-row { padding-bottom: 2px; }
+.health-block .updates-card-actions { margin-top: 6px; }
+
+.alert-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--border);
+}
+.alert-row:last-child { border-bottom: none; }
+.alert-row.acked { opacity: 0.6; }
+.alert-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.alert-row[data-severity="critical"] .alert-dot { background: var(--crit); }
+.alert-row[data-severity="warning"] .alert-dot { background: var(--warn); }
+.alert-row[data-severity="info"] .alert-dot { background: var(--accent); }
+.alert-body { flex: 1; min-width: 0; }
+.alert-text { font-weight: 600; font-size: 14px; word-break: break-word; }
+
+.alerts-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.alerts-table th,
+.alerts-table td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.alerts-table thead th { color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.alerts-table td.nowrap { white-space: nowrap; }
+.alert-event {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+.alert-event[data-event="raised"][data-severity="critical"] { color: var(--crit); border-color: var(--crit); }
+.alert-event[data-event="raised"][data-severity="warning"],
+.alert-event[data-event="reminder"] { color: var(--warn); border-color: var(--warn); }
+.alert-event[data-event="resolved"] { color: var(--ok); border-color: var(--ok); }
+.alert-body .sub { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+.alerts-card form > label.inline:first-child { margin: 8px 0 14px; }
+.health-block button:not(.link-btn) {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 13px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+}
+.health-block button:not(.link-btn):hover { border-color: var(--accent); }
+.health-block .update-row button { margin-left: auto; }
+
+.glances-card { margin-top: 22px; }
+.glances-card .form-error:empty { display: none; }
+
+.remote-table td.mono { font-family: var(--mono, ui-monospace, monospace); font-size: 12.5px; word-break: break-all; }
+.remote-table .sub { font-size: 12px; opacity: 0.7; }
+.remote-actions { white-space: nowrap; text-align: right; }
+.remote-actions .link-btn { margin-left: 10px; }
+.remote-status { display: inline-block; padding: 1px 9px; border-radius: 10px; font-size: 12.5px; border: 1px solid var(--border); }
+.remote-status.up { color: var(--ok, #2e7d32); border-color: currentColor; }
+.remote-status.down { color: var(--danger, #c62828); border-color: currentColor; }
+#remote-dialog fieldset { margin: 10px 0; }
+
+#task-dialog fieldset { margin: 10px 0; }
+#task-remote-fields, #task-shutdown-fields { margin: 6px 0 6px 18px; }
+.task-history details { margin: 6px 0; }
+.task-history summary { cursor: pointer; }
+.task-history pre { max-height: 260px; overflow: auto; white-space: pre-wrap; }
+#task-history-dialog { min-width: min(720px, 92vw); }
+#tasks-container .remote-actions { white-space: normal; min-width: 150px; }
+#tasks-container .remote-actions .link-btn { display: inline-block; margin: 2px 0 2px 10px; }
+#task-dialog textarea, #task-dialog input[type="time"] {
+  width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px;
+  background: var(--bg-input, var(--surface, transparent)); color: inherit;
+  border: 1px solid var(--border, rgba(127,127,127,.4)); border-radius: 6px;
+}

@@ -1,0 +1,66 @@
+[Unit]
+Description=NAS monitor - disk/RAID/share management dashboard
+After=network.target
+
+[Service]
+Type=simple
+# Runs as root on purpose: it manages arrays (mdadm), filesystems, mounts,
+# /etc/fstab, Samba, system users and the network - none of that works
+# unprivileged. The hardening block below therefore only removes what it
+# provably never needs; it is NOT a sandbox.
+User=root
+WorkingDirectory=/opt/nas-monitor
+Environment=PATH=/opt/nas-monitor/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Kill switch: uncomment the line below + `sudo systemctl restart nas-monitor`
+# to bypass dashboard login entirely (e.g. while testing). Deliberately
+# requires SSH/root access to change, not anything reachable from the web UI.
+#Environment=AUTH_ENABLED=0
+# __BIND_ADDR__ is substituted by install.sh: 127.0.0.1 when the nginx+TLS
+# reverse proxy (see nginx/nas-monitor.conf) is up and reachable, so
+# gunicorn is never directly exposed on the LAN - or 0.0.0.0 as a fallback
+# if HTTPS setup didn't succeed, so a broken nginx config can never lock
+# you out of the dashboard entirely (this file gets regenerated from the
+# checked-in template on every install.sh run, so it isn't hand-edited).
+# --timeout 300: gunicorn's own default worker timeout is 30s - if a
+# worker doesn't "check in" within that window it's assumed hung and
+# SIGKILLed, restarting fresh. Disk format/wipe (disk_mutate.py) can
+# legitimately run well past 30s - mkfs.ext4 in particular, especially
+# over USB - so the *worker itself* was getting killed mid-operation
+# long before nginx's own (already-raised) proxy_read_timeout ever
+# came into play. The client then saw nginx's error page for a dead
+# upstream, which is a completely different failure from - and was
+# masking - the real cause here.
+ExecStart=/opt/nas-monitor/venv/bin/gunicorn -w 2 --timeout 300 -b __BIND_ADDR__:8420 nas_monitor.app:app
+Restart=on-failure
+RestartSec=5
+
+# ---- Hardening (conservative on purpose) --------------------------------
+# Deliberately NOT used, because each one breaks a real feature:
+#   ProtectSystem / ReadWritePaths  - the app edits /etc (fstab, mdadm.conf,
+#                                     smb.conf include), /srv, /opt, /var.
+#   ProtectKernelTunables           - mdadm drives arrays through /sys and /proc.
+#   ProtectKernelModules / CAP_SYS_MODULE - mdadm may need to load md modules.
+#   PrivateTmp, ProtectControlGroups, ProtectHome - all create a private mount
+#                                     namespace; mounting disks must stay in
+#                                     the host's namespace. ~/.ssh is also
+#                                     written for the SSH-certificates tab.
+#   MemoryDenyWriteExecute          - can break Python extensions.
+# Check the result with: systemd-analyze security nas-monitor
+NoNewPrivileges=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+ProtectClock=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Observed on the real NAS: the running process had CAP_SETUID/SETGID
+# missing from its effective set even though the bounding set allowed
+# them, so apt could not drop to its _apt user ("seteuid 42 failed").
+# Asking for them as ambient capabilities restores them (verified via
+# CapEff in /proc/<pid>/status). The panel itself never switches users;
+# this is for the apt/dpkg children it spawns.
+AmbientCapabilities=CAP_SETUID CAP_SETGID
+CapabilityBoundingSet=~CAP_SYS_TIME CAP_SYS_BOOT CAP_SYS_PACCT CAP_BPF CAP_PERFMON CAP_SYSLOG CAP_WAKE_ALARM CAP_SYS_TTY_CONFIG CAP_LINUX_IMMUTABLE CAP_MAC_ADMIN CAP_MAC_OVERRIDE
+
+[Install]
+WantedBy=multi-user.target
