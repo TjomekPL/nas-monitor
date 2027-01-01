@@ -833,7 +833,7 @@ class TestLegacyAccessGroupMigration(unittest.TestCase):
         with open(self.managed, "w") as fh:
             fh.write(content)
         with mock.patch.object(smb_shares, "_validate_and_apply", return_value={"success": True}), \
-             mock.patch.object(smb_shares.system_tools, "find_binary", return_value="/usr/bin/smbcontrol") as mock_find, \
+             mock.patch.object(smb_shares.system_tools, "find_binary", return_value="/usr/bin/smbcontrol"), \
              mock.patch.object(smb_shares.system_tools, "run", return_value=(0, "", "")) as mock_run:
             result = smb_shares.delete_share("test", managed_conf_path=self.managed)
         self.assertTrue(result["success"])

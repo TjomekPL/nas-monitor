@@ -308,11 +308,6 @@
                 <input type="checkbox" id="alerts-email-enabled">
                 <span data-i18n="ui.alerts.emailEnabledLabel">Wysyłaj alerty e-mailem</span>
               </label>
-              <label>
-                <span class="label-text" data-i18n="ui.alerts.providerLabel">Dostawca poczty</span>
-                <select id="alerts-email-provider"></select>
-                <span class="field-hint" id="alerts-provider-hint"></span>
-              </label>
               <div class="alerts-grid">
                 <label>
                   <span class="label-text" data-i18n="ui.alerts.hostLabel">Serwer SMTP</span>
@@ -367,9 +362,40 @@
               <span class="field-hint" data-i18n="ui.alerts.emailHint"></span>
             </fieldset>
 
+            <fieldset>
+              <legend data-i18n="ui.alerts.ntfyLegend">Powiadomienia push na telefon (ntfy)</legend>
+              <label class="inline">
+                <input type="checkbox" id="alerts-ntfy-enabled">
+                <span data-i18n="ui.alerts.ntfyEnabledLabel">Wysyłaj alerty jako powiadomienia push</span>
+              </label>
+              <span class="field-hint" data-i18n="ui.alerts.ntfyHowTo"></span>
+              <div class="alerts-grid">
+                <label>
+                  <span class="label-text" data-i18n="ui.alerts.ntfyServerLabel">Serwer ntfy</span>
+                  <input type="text" id="alerts-ntfy-server" autocomplete="off" spellcheck="false" placeholder="https://ntfy.sh">
+                </label>
+                <label>
+                  <span class="label-text" data-i18n="ui.alerts.ntfyTopicLabel">Temat (topic)</span>
+                  <input type="text" id="alerts-ntfy-topic" autocomplete="off" spellcheck="false">
+                </label>
+              </div>
+              <button type="button" class="link-btn" id="alerts-ntfy-generate-btn" data-i18n="ui.alerts.ntfyGenerate">Wygeneruj losową nazwę tematu</button>
+              <label>
+                <span class="label-text" data-i18n="ui.alerts.ntfyTokenLabel">Token dostępu (opcjonalnie)</span>
+                <input type="password" id="alerts-ntfy-token" autocomplete="new-password">
+                <span class="field-hint" id="alerts-ntfy-token-hint"></span>
+              </label>
+              <label class="inline" id="alerts-ntfy-token-clear-row" style="display:none;">
+                <input type="checkbox" id="alerts-ntfy-token-clear">
+                <span data-i18n="ui.alerts.ntfyTokenClearLabel">Usuń zapisany token</span>
+              </label>
+              <span class="field-hint" data-i18n="ui.alerts.ntfyTopicHint"></span>
+            </fieldset>
+
             <p class="form-error" id="alerts-config-error"></p>
             <div class="dialog-actions">
               <button type="button" id="alerts-test-btn" data-i18n="ui.alerts.testBtn">Zapisz i wyślij testowy e-mail</button>
+              <button type="button" id="alerts-ntfy-test-btn" data-i18n="ui.alerts.ntfyTestBtn">Zapisz i wyślij testowy push</button>
               <button type="submit" id="alerts-save-btn" class="btn-primary" data-i18n="ui.alerts.saveBtn">Zapisz ustawienia</button>
             </div>
           </form>

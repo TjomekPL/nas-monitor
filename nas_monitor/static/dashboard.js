@@ -2282,8 +2282,7 @@ function openDiskActionDialog(disk, kind) {
   // disks *in a RAID array*, where one drive's hiccup can degrade the
   // whole array. A lone USB drive being formatted for ordinary
   // standalone use is completely normal and doesn't need a caveat -
-  // that warning belongs in the future Arrays/RAID creation flow
-  // instead (see ui.diskActionDialog.usbWarning, kept for reuse there).
+  // that warning belongs in the RAID creation flow instead.
   diskActionConfirmLabel.textContent = t("ui.diskActionDialog.confirmLabel", { name: disk.name });
   diskActionSubmitBtn.disabled = !diskActionCanSubmit();
   diskActionDialog.showModal();
@@ -4718,7 +4717,6 @@ const SUMMARY_HISTORY_MAX = 150;
 const SUMMARY_HIDDEN_KEY = "summary-hidden";
 const summaryHistory = { cpu: [], mem: [], nets: {} };
 let summaryNetNames = [];
-let summaryLiveSeen = false;
 let summaryLiveUnavailable = false;
 let lastSummaryLive = null;
 
@@ -4815,12 +4813,6 @@ function summaryAllItems(section) {
   for (const a of lastRaidData) items.push({ id: `raid:${a.name}`, label: `${a.path || a.name} (${(a.level || "").toUpperCase()})` });
   for (const d of lastDisksData) items.push({ id: `disk:${d.name}`, label: `${d.path || d.name}${d.model ? " - " + d.model : ""}` });
   return items;
-}
-
-function summaryVisibleIds(section, orderKey) {
-  const hidden = summaryHiddenSet();
-  const ids = summaryAllItems(section).map((i) => i.id).filter((id) => !hidden.has(id));
-  return summaryOrderedIds(orderKey, ids);
 }
 
 function renderSummaryStorage() {
@@ -5823,7 +5815,14 @@ function renderAlertsHistory(data) {
     tdText.textContent = alertText(entry);
     const tdMail = document.createElement("td");
     tdMail.className = "nowrap";
-    tdMail.textContent = entry.emailed === true ? t("ui.alerts.mailSent") : entry.emailed === false ? t("ui.alerts.mailPending") : t("ui.alerts.mailNone");
+    const notified = [];
+    if (entry.emailed === true || entry.emailed === false) {
+      notified.push(`${t("ui.alerts.channelEmail")}: ${entry.emailed ? t("ui.alerts.mailSent") : t("ui.alerts.mailPending")}`);
+    }
+    if (entry.pushed === true || entry.pushed === false) {
+      notified.push(`${t("ui.alerts.channelPush")}: ${entry.pushed ? t("ui.alerts.mailSent") : t("ui.alerts.mailPending")}`);
+    }
+    tdMail.textContent = notified.length ? notified.join(", ") : t("ui.alerts.mailNone");
     tr.append(tdTime, tdEvent, tdText, tdMail);
     tbody.appendChild(tr);
   }
@@ -5846,7 +5845,7 @@ function renderAlertsStatus(data) {
   alertsEngineBanner.textContent = engineMessage;
   alertsEngineBanner.style.display = engineMessage ? "flex" : "none";
 
-  const sendError = data.send && data.send.last_error;
+  const sendError = (data.send && data.send.last_error) || (data.send_ntfy && data.send_ntfy.last_error);
   if (sendError) {
     alertsSendBanner.textContent = t("ui.alerts.sendError", {
       error: window.i18n.errorText(sendError.code, sendError.context),
@@ -5954,76 +5953,28 @@ const ALERT_FIELDS = {
   from: document.getElementById("alerts-email-from"),
   to: document.getElementById("alerts-email-to"),
   language: document.getElementById("alerts-language"),
+  ntfyEnabled: document.getElementById("alerts-ntfy-enabled"),
+  ntfyServer: document.getElementById("alerts-ntfy-server"),
+  ntfyTopic: document.getElementById("alerts-ntfy-topic"),
+  ntfyToken: document.getElementById("alerts-ntfy-token"),
+  ntfyTokenClear: document.getElementById("alerts-ntfy-token-clear"),
 };
-// Ready-made SMTP settings. Picking one only fills host/port/security; every
-// field stays editable, and editing them by hand switches back to "custom".
-const ALERT_PROVIDERS = [
-  { id: "gmail",   name: "Gmail",                       host: "smtp.gmail.com",          port: 587, security: "starttls" },
-  { id: "int",     name: "INT.pl",                      host: "poczta.int.pl",           port: 465, security: "ssl" },
-  { id: "interia", name: "Interia.pl",                  host: "poczta.interia.pl",       port: 465, security: "ssl" },
-  { id: "onet",    name: "Onet.pl",                     host: "smtp.poczta.onet.pl",     port: 465, security: "ssl" },
-  { id: "proton",  name: "Proton Mail",                 host: "smtp.protonmail.ch",      port: 587, security: "starttls" },
-  { id: "icloud",  name: "iCloud Mail",                 host: "smtp.mail.me.com",        port: 587, security: "starttls" },
-  { id: "yahoo",   name: "Yahoo Mail",                  host: "smtp.mail.yahoo.com",     port: 465, security: "ssl" },
-  { id: "outlook", name: "Outlook.com / Hotmail",       host: "smtp-mail.outlook.com",   port: 587, security: "starttls" },
-  { id: "m365",    name: "Microsoft 365",               host: "smtp.office365.com",      port: 587, security: "starttls" },
-];
-const alertsProviderSelect = document.getElementById("alerts-email-provider");
-const alertsProviderHint = document.getElementById("alerts-provider-hint");
+const alertsNtfyTokenHint = document.getElementById("alerts-ntfy-token-hint");
+const alertsNtfyTokenClearRow = document.getElementById("alerts-ntfy-token-clear-row");
+let alertsNtfyTokenSet = false;
 
-function buildAlertsProviderOptions() {
-  const current = alertsProviderSelect.value || "custom";
-  alertsProviderSelect.textContent = "";
-  const custom = document.createElement("option");
-  custom.value = "custom";
-  custom.textContent = t("ui.alerts.providerCustom");
-  alertsProviderSelect.appendChild(custom);
-  ALERT_PROVIDERS.forEach((prov) => {
-    const opt = document.createElement("option");
-    opt.value = prov.id;
-    opt.textContent = prov.name;
-    alertsProviderSelect.appendChild(opt);
-  });
-  alertsProviderSelect.value = current;
+function updateAlertsNtfyTokenHint() {
+  alertsNtfyTokenHint.textContent = alertsNtfyTokenSet ? t("ui.alerts.ntfyTokenSetHint") : "";
+  alertsNtfyTokenClearRow.style.display = alertsNtfyTokenSet ? "" : "none";
 }
 
-function detectAlertsProvider() {
-  const host = ALERT_FIELDS.host.value.trim().toLowerCase();
-  const port = Number(ALERT_FIELDS.port.value);
-  const found = ALERT_PROVIDERS.find((prov) =>
-    prov.host === host && prov.port === port && prov.security === ALERT_FIELDS.security.value);
-  return found ? found.id : "custom";
+// A long random topic name is the only "password" of a public ntfy.sh topic.
+function randomNtfyTopic() {
+  const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+  const bytes = new Uint8Array(20);
+  crypto.getRandomValues(bytes);
+  return "nas-" + Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
 }
-
-function updateAlertsProviderHint() {
-  const id = alertsProviderSelect.value;
-  alertsProviderHint.textContent = id === "custom"
-    ? ""
-    : t("ui.alerts.hint_" + id) + " " + t("ui.alerts.providerChanged");
-}
-
-function syncAlertsProvider() {
-  alertsProviderSelect.value = detectAlertsProvider();
-  updateAlertsProviderHint();
-}
-
-alertsProviderSelect.addEventListener("change", () => {
-  const prov = ALERT_PROVIDERS.find((p) => p.id === alertsProviderSelect.value);
-  if (prov) {
-    ALERT_FIELDS.host.value = prov.host;
-    ALERT_FIELDS.port.value = prov.port;
-    ALERT_FIELDS.security.value = prov.security;
-  }
-  updateAlertsProviderHint();
-});
-[ALERT_FIELDS.host, ALERT_FIELDS.port].forEach((el) => el.addEventListener("input", syncAlertsProvider));
-ALERT_FIELDS.security.addEventListener("change", syncAlertsProvider);
-buildAlertsProviderOptions();
-window.i18n.onLanguageChange(() => {
-  buildAlertsProviderOptions();
-  updateAlertsProviderHint();
-});
-
 const alertsPasswordHint = document.getElementById("alerts-password-hint");
 const alertsPasswordClearRow = document.getElementById("alerts-password-clear-row");
 
@@ -6054,7 +6005,14 @@ function fillAlertsForm(cfg) {
   ALERT_FIELDS.language.value = cfg.language || "pl";
   alertsPasswordSet = !!email.password_set;
   updateAlertsPasswordHint();
-  syncAlertsProvider();
+  const ntfy = cfg.ntfy || {};
+  ALERT_FIELDS.ntfyEnabled.checked = !!ntfy.enabled;
+  ALERT_FIELDS.ntfyServer.value = ntfy.server || "https://ntfy.sh";
+  ALERT_FIELDS.ntfyTopic.value = ntfy.topic || "";
+  ALERT_FIELDS.ntfyToken.value = "";
+  ALERT_FIELDS.ntfyTokenClear.checked = false;
+  alertsNtfyTokenSet = !!ntfy.token_set;
+  updateAlertsNtfyTokenHint();
 }
 
 function splitList(text) {
@@ -6078,6 +6036,13 @@ function readAlertsForm() {
   // The server never sends the password back: an empty field means "keep".
   if (ALERT_FIELDS.password.value) email.password = ALERT_FIELDS.password.value;
   if (ALERT_FIELDS.passwordClear.checked) email.clear_password = true;
+  const ntfy = {
+    enabled: ALERT_FIELDS.ntfyEnabled.checked,
+    server: ALERT_FIELDS.ntfyServer.value.trim(),
+    topic: ALERT_FIELDS.ntfyTopic.value.trim(),
+  };
+  if (ALERT_FIELDS.ntfyToken.value) ntfy.token = ALERT_FIELDS.ntfyToken.value;
+  if (ALERT_FIELDS.ntfyTokenClear.checked) ntfy.clear_token = true;
   return {
     enabled: ALERT_FIELDS.enabled.checked,
     language: ALERT_FIELDS.language.value,
@@ -6087,6 +6052,7 @@ function readAlertsForm() {
     repeat_hours: Number(ALERT_FIELDS.repeat.value),
     services: splitList(ALERT_FIELDS.services.value),
     email,
+    ntfy,
   };
 }
 
@@ -6132,22 +6098,31 @@ alertsForm.addEventListener("submit", async (event) => {
   }
 });
 
-alertsTestBtn.addEventListener("click", async () => {
-  alertsTestBtn.disabled = true;
+const alertsNtfyTestBtn = document.getElementById("alerts-ntfy-test-btn");
+
+async function saveAndTestAlerts(button, channel) {
+  alertsTestBtn.disabled = alertsNtfyTestBtn.disabled = true;
   try {
     if (!(await saveAlertsConfig())) return;
-    const { res, data, ok } = await alertsPost("/api/alerts/test");
+    const { res, data, ok } = await alertsPost("/api/alerts/test", { channel });
     if (!ok) {
       alertsConfigError.textContent = apiErrorMessage(data, res);
       return;
     }
-    showToast(t("msg.alertsTestSent"));
+    showToast(t(channel === "ntfy" ? "msg.alertsTestSentPush" : "msg.alertsTestSent"));
     loadAlerts();
   } catch (err) {
     alertsConfigError.textContent = t("msg.connectionErrorDetail", { detail: err.message });
   } finally {
-    alertsTestBtn.disabled = false;
+    alertsTestBtn.disabled = alertsNtfyTestBtn.disabled = false;
   }
+}
+
+alertsTestBtn.addEventListener("click", () => saveAndTestAlerts(alertsTestBtn, "email"));
+alertsNtfyTestBtn.addEventListener("click", () => saveAndTestAlerts(alertsNtfyTestBtn, "ntfy"));
+document.getElementById("alerts-ntfy-generate-btn").addEventListener("click", () => {
+  ALERT_FIELDS.ntfyTopic.value = randomNtfyTopic();
+  alertsFormDirty = true;
 });
 
 // ---- routine health jobs: scrub + smartd --------------------------------

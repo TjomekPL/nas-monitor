@@ -3,7 +3,8 @@ nas_monitor.alerts
 --------------------
 Alerting: a small engine that watches the box and tells the admin when
 something needs attention - on the dashboard (banner + Alerts tab) and,
-when configured, by e-mail over SMTP.
+when configured, by e-mail over SMTP and/or as a push notification
+through ntfy (two independent channels).
 
 How it runs
     A daemon thread inside the panel process ticks every minute, so
@@ -25,23 +26,27 @@ What it watches (each group can be switched off)
 Life of an alert
     A condition has to be seen on CONFIRM_SAMPLES consecutive ticks
     before it becomes an alert (a service restarting during an apt
-    upgrade must not page anyone). New alert -> one e-mail. Still
+    upgrade must not page anyone). New alert -> one message. Still
     active after `repeat_hours` -> one reminder. Gone -> one "resolved"
-    e-mail. Everything from one tick goes out as ONE digest e-mail. An
+    message. Everything from one tick goes out as ONE digest per channel. An
     acknowledged alert stays visible but sends no reminders; it is
     un-acknowledged again if it gets worse.
 
     A check that cannot run (smartctl missing, Docker socket gone) is
     never read as "all clear": the alerts it owns are kept as they are.
 
-    Mail that cannot be delivered waits in an outbox and is retried every
-    RETRY_SECONDS; nothing is lost while the SMTP server is down.
+    A message that cannot be delivered waits in an outbox and is retried
+    every RETRY_SECONDS; nothing is lost while the SMTP or ntfy server is
+    down. Each outbox entry tracks which channels still owe it, so a
+    failing channel never blocks the other one or causes duplicates there.
 """
 
 from __future__ import annotations
 
 import copy
 import fcntl
+import http.client
+import json
 import os
 import re
 import smtplib
@@ -49,6 +54,8 @@ import socket
 import ssl
 import threading
 import time
+import urllib.error
+import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from email.message import EmailMessage
@@ -72,6 +79,9 @@ OUTBOX_LIMIT = 100
 OUTBOX_MAX_AGE_SECONDS = 72 * 3600
 HISTORY_LIMIT = 200
 SMTP_TIMEOUT = 20
+NTFY_TIMEOUT = 20
+NTFY_DEFAULT_SERVER = "https://ntfy.sh"
+CHANNELS = ("email", "ntfy")
 CRITICAL_SPACE_PERCENT = 97
 SPACE_HYSTERESIS = 2
 TEMP_HYSTERESIS = 3
@@ -116,6 +126,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "from": "",
         "to": [],
     },
+    "ntfy": {
+        "enabled": False,
+        "server": NTFY_DEFAULT_SERVER,
+        "topic": "",
+        "token": "",
+    },
 }
 _NUMERIC = {
     "space_warn_percent": (50, 99),
@@ -128,6 +144,9 @@ _HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,252}$")
 _ADDR_RE = re.compile(r"^[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,190}$")
 _SERVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._:\-]{0,63}$")
 _PASSWORD_MAX = 512
+_NTFY_SERVER_RE = re.compile(r"^https?://[A-Za-z0-9][A-Za-z0-9.\-]{0,252}(:\d{1,5})?(/[A-Za-z0-9._~\-/]{0,100})?$")
+_NTFY_TOPIC_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
+_NTFY_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,256}$")
 
 _RAID_PROGRESS_KINDS = {"recovery": "raid_rebuild", "resync": "raid_resync", "reshape": "raid_reshape"}
 _SYS_BLOCK = "/sys/block"
@@ -239,16 +258,30 @@ def load_config() -> dict[str, Any]:
         recipients = _clean_list(email.get("to"), _ADDR_RE, MAX_RECIPIENTS)
         if recipients is not None:
             target["to"] = recipients
+    ntfy = stored.get("ntfy")
+    if isinstance(ntfy, dict):
+        target = cfg["ntfy"]
+        if isinstance(ntfy.get("enabled"), bool):
+            target["enabled"] = ntfy["enabled"]
+        if isinstance(ntfy.get("server"), str) and _NTFY_SERVER_RE.match(ntfy["server"]):
+            target["server"] = ntfy["server"]
+        if isinstance(ntfy.get("topic"), str) and (not ntfy["topic"] or _NTFY_TOPIC_RE.match(ntfy["topic"])):
+            target["topic"] = ntfy["topic"]
+        if isinstance(ntfy.get("token"), str) and (not ntfy["token"] or _NTFY_TOKEN_RE.match(ntfy["token"])):
+            target["token"] = ntfy["token"]
     return cfg
 
 
 def public_config(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The config as the UI may see it: the SMTP password never leaves the
-    server, only whether one is stored."""
+    """The config as the UI may see it: the SMTP password and the ntfy token
+    never leave the server, only whether one is stored."""
     out = copy.deepcopy(cfg if cfg is not None else load_config())
     email = out["email"]
     email["password_set"] = bool(email.get("password"))
     email.pop("password", None)
+    ntfy = out["ntfy"]
+    ntfy["token_set"] = bool(ntfy.get("token"))
+    ntfy.pop("token", None)
     return out
 
 
@@ -266,6 +299,15 @@ def email_missing_field(email: dict[str, Any]) -> str | None:
         return "to"
     if email.get("username") and not email.get("password"):
         return "password"
+    return None
+
+
+def ntfy_missing_field(ntfy: dict[str, Any]) -> str | None:
+    """First thing missing for ntfy push to be usable, or None when ready."""
+    if not ntfy.get("server"):
+        return "server"
+    if not ntfy.get("topic"):
+        return "topic"
     return None
 
 
@@ -365,6 +407,40 @@ def save_config(update: dict[str, Any]) -> dict[str, Any]:
             if missing:
                 return errors.fail(result, "alerts.email_incomplete", field=missing)
 
+    if "ntfy" in update:
+        ntfy_in = update["ntfy"]
+        if not isinstance(ntfy_in, dict):
+            return _bad(result, "ntfy")
+        ntfy = new["ntfy"]
+        if "enabled" in ntfy_in:
+            if not isinstance(ntfy_in["enabled"], bool):
+                return _bad(result, "ntfy.enabled")
+            ntfy["enabled"] = ntfy_in["enabled"]
+        if "server" in ntfy_in:
+            server = ntfy_in["server"]
+            if not isinstance(server, str):
+                return _bad(result, "ntfy.server")
+            server = server.strip().rstrip("/") or NTFY_DEFAULT_SERVER
+            if not _NTFY_SERVER_RE.match(server):
+                return _bad(result, "ntfy.server")
+            ntfy["server"] = server
+        if "topic" in ntfy_in:
+            topic = ntfy_in["topic"]
+            if not isinstance(topic, str) or (topic.strip() and not _NTFY_TOPIC_RE.match(topic.strip())):
+                return _bad(result, "ntfy.topic")
+            ntfy["topic"] = topic.strip()
+        if ntfy_in.get("clear_token") is True:
+            ntfy["token"] = ""
+        token = ntfy_in.get("token")
+        if token is not None and token != "":
+            if not isinstance(token, str) or not _NTFY_TOKEN_RE.match(token.strip()):
+                return _bad(result, "ntfy.token")
+            ntfy["token"] = token.strip()
+        if ntfy["enabled"]:
+            missing = ntfy_missing_field(ntfy)
+            if missing:
+                return errors.fail(result, "alerts.ntfy_incomplete", field=missing)
+
     saved = state_store.save(CONFIG_FILE, new)
     if not saved["success"]:
         return errors.fail(result, "system.io_failed", path=CONFIG_FILE, detail=saved.get("error") or "")
@@ -379,7 +455,7 @@ def save_config(update: dict[str, Any]) -> dict[str, Any]:
 
 _STATE_TYPES = {
     "active": dict, "pending": dict, "history": list, "outbox": list,
-    "slow": dict, "scrub": dict, "send": dict, "next_id": int,
+    "slow": dict, "scrub": dict, "send": dict, "send_ntfy": dict, "next_id": int,
     "last_tick": (str, type(None)), "last_tick_epoch": (int, float, type(None)),
     "last_error": (str, type(None)),
 }
@@ -388,7 +464,7 @@ _STATE_TYPES = {
 def _default_state() -> dict[str, Any]:
     return {
         "active": {}, "pending": {}, "history": [], "outbox": [], "slow": {},
-        "scrub": {}, "send": {}, "next_id": 1,
+        "scrub": {}, "send": {}, "send_ntfy": {}, "next_id": 1,
         "last_tick": None, "last_tick_epoch": None, "last_error": None,
     }
 
@@ -708,23 +784,26 @@ def _gather(cfg: dict[str, Any], state: dict[str, Any], now: float, force: bool)
 
 
 def _queue(cfg: dict[str, Any], state: dict[str, Any], event: str, alert: dict[str, Any], now: float) -> None:
-    """Record an event in the history and, when e-mail is on, in the outbox."""
+    """Record an event in the history and, for every channel that is on (e-mail,
+    ntfy push), in the outbox. A muted alert's "resolved" is not announced."""
     hist_id = state["next_id"]
     state["next_id"] = hist_id + 1
-    email_on = cfg["email"]["enabled"] and email_missing_field(cfg["email"]) is None
-    wants_mail = email_on and not (event == "resolved" and alert.get("acked"))
+    muted_resolve = event == "resolved" and alert.get("acked")
+    wants = [] if muted_resolve else [ch for ch in CHANNELS if _channel_ready(cfg, ch)]
     entry = {
         "id": hist_id, "ts": _iso(now), "event": event, "key": alert["key"], "kind": alert["kind"],
         "subject": alert["subject"], "severity": alert["severity"], "params": alert["params"],
-        "emailed": False if wants_mail else None,
+        "emailed": False if "email" in wants else None,
+        "pushed": False if "ntfy" in wants else None,
     }
     state["history"].append(entry)
     if len(state["history"]) > HISTORY_LIMIT:
         state["history"] = state["history"][-HISTORY_LIMIT:]
-    if wants_mail:
+    if wants:
         state["outbox"].append({
             "id": hist_id, "event": event, "severity": alert["severity"], "kind": alert["kind"],
             "subject": alert["subject"], "params": alert["params"], "at": now,
+            "pending": list(wants),
         })
         if len(state["outbox"]) > OUTBOX_LIMIT:
             state["outbox"] = state["outbox"][-OUTBOX_LIMIT:]
@@ -779,30 +858,59 @@ def _apply(cfg: dict[str, Any], state: dict[str, Any], conds: list[dict[str, Any
         _queue(cfg, state, "resolved", alert, now)
 
 
-def _plan_send(cfg: dict[str, Any], state: dict[str, Any], now: float) -> list[dict[str, Any]] | None:
-    """Outbox entries to mail now, or None when nothing should be sent."""
-    email = cfg["email"]
-    if not email["enabled"]:
-        state["outbox"] = []
-        return None
-    state["outbox"] = [e for e in state["outbox"] if now - e.get("at", now) < OUTBOX_MAX_AGE_SECONDS]
-    if not state["outbox"] or email_missing_field(email) is not None:
-        return None
-    send = state["send"]
-    if send.get("last_error") and now - send.get("last_attempt", 0) < RETRY_SECONDS:
-        return None
-    return list(state["outbox"])
+def _channel_ready(cfg: dict[str, Any], channel: str) -> bool:
+    if channel == "email":
+        return cfg["email"]["enabled"] and email_missing_field(cfg["email"]) is None
+    return cfg["ntfy"]["enabled"] and ntfy_missing_field(cfg["ntfy"]) is None
 
 
-def _record_send(state: dict[str, Any], entries: list[dict[str, Any]], result: dict[str, Any], now: float) -> None:
-    send = state["send"]
+def _send_state(state: dict[str, Any], channel: str) -> dict[str, Any]:
+    return state["send"] if channel == "email" else state["send_ntfy"]
+
+
+def _plan_send(cfg: dict[str, Any], state: dict[str, Any], now: float) -> dict[str, list[dict[str, Any]]] | None:
+    """Outbox entries to deliver now, per channel, or None when nothing should
+    be sent. An entry stays in the outbox until every channel it is waiting
+    for has delivered it; a channel switched off in the meantime stops
+    counting."""
+    enabled = {ch for ch in CHANNELS if cfg[ch]["enabled"]}
+    kept: list[dict[str, Any]] = []
+    for entry in state["outbox"]:
+        if now - entry.get("at", now) >= OUTBOX_MAX_AGE_SECONDS:
+            continue
+        pending = [ch for ch in entry.get("pending", ["email"]) if ch in enabled]
+        if pending:
+            entry["pending"] = pending
+            kept.append(entry)
+    state["outbox"] = kept
+    plan: dict[str, list[dict[str, Any]]] = {}
+    for channel in CHANNELS:
+        if not _channel_ready(cfg, channel):
+            continue
+        entries = [e for e in kept if channel in e["pending"]]
+        if not entries:
+            continue
+        send = _send_state(state, channel)
+        if send.get("last_error") and now - send.get("last_attempt", 0) < RETRY_SECONDS:
+            continue
+        plan[channel] = list(entries)
+    return plan or None
+
+
+def _record_send(state: dict[str, Any], entries: list[dict[str, Any]], result: dict[str, Any], now: float,
+                 channel: str = "email") -> None:
+    send = _send_state(state, channel)
     send["last_attempt"] = now
     if result.get("success"):
         ids = {e["id"] for e in entries}
-        state["outbox"] = [e for e in state["outbox"] if e["id"] not in ids]
+        for e in state["outbox"]:
+            if e["id"] in ids:
+                e["pending"] = [ch for ch in e.get("pending", ["email"]) if ch != channel]
+        state["outbox"] = [e for e in state["outbox"] if e.get("pending", ["email"])]
+        flag = "emailed" if channel == "email" else "pushed"
         for h in state["history"]:
             if h["id"] in ids:
-                h["emailed"] = True
+                h[flag] = True
         send["last_success"] = _iso(now)
         send["last_error"] = None
     else:
@@ -859,19 +967,76 @@ def _smtp_send(email_cfg: dict[str, Any], subject: str, body: str) -> dict[str, 
     return result
 
 
-def send_test() -> dict[str, Any]:
-    """Send a test message with the SAVED settings."""
+def _ntfy_send(ntfy_cfg: dict[str, Any], title: str, message: str, priority: int = 3,
+               tags: list[str] | None = None) -> dict[str, Any]:
+    """Publish one notification through ntfy's JSON API (UTF-8 safe, unlike
+    headers). HTTPS certificates are always verified."""
+    result: dict[str, Any] = {"success": False}
+    payload = {
+        "topic": ntfy_cfg["topic"],
+        "title": title.replace("\r", " ").replace("\n", " ")[:250],
+        "message": message[:3500],
+        "priority": priority,
+        "tags": tags or [],
+    }
+    request = urllib.request.Request(
+        ntfy_cfg["server"].rstrip("/"), data=json.dumps(payload).encode("utf-8"), method="POST",
+        headers={"Content-Type": "application/json", "User-Agent": "nas-monitor"},
+    )
+    if ntfy_cfg.get("token"):
+        request.add_header("Authorization", "Bearer " + ntfy_cfg["token"])
+    try:
+        with urllib.request.urlopen(request, timeout=NTFY_TIMEOUT, context=ssl.create_default_context()) as resp:
+            resp.read(65536)
+    except urllib.error.HTTPError as exc:
+        code = "alerts.ntfy_auth_failed" if exc.code in (401, 403) else "alerts.ntfy_rejected"
+        return errors.fail(result, code, detail=f"HTTP {exc.code}")
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        code = "alerts.ntfy_tls_failed" if isinstance(reason, ssl.SSLError) else "alerts.ntfy_connect_failed"
+        return errors.fail(result, code, detail=str(reason)[:300])
+    except ssl.SSLError as exc:
+        return errors.fail(result, "alerts.ntfy_tls_failed", detail=str(exc)[:300])
+    except (OSError, http.client.HTTPException) as exc:
+        return errors.fail(result, "alerts.ntfy_connect_failed", detail=str(exc)[:300])
+    result["success"] = True
+    return result
+
+
+def _push_priority_and_tags(entries: list[dict[str, Any]]) -> tuple[int, list[str]]:
+    """ntfy priority 1-5 and emoji tags from the worst thing being announced."""
+    live = [e for e in entries if e.get("event") != "resolved"]
+    if not live:
+        return 3, ["white_check_mark"]
+    if any(e.get("severity") == "critical" for e in live):
+        return 5, ["rotating_light"]
+    if any(e.get("severity") == "warning" for e in live):
+        return 4, ["warning"]
+    return 2, ["information_source"]
+
+
+def send_test(channel: str = "email") -> dict[str, Any]:
+    """Send a test notification with the SAVED settings."""
     result: dict[str, Any] = {"success": False}
     cfg = load_config()
-    missing = email_missing_field(cfg["email"])
-    if missing:
-        return errors.fail(result, "alerts.email_incomplete", field=missing)
     now = time.time()
-    subject, body = alert_texts.render_test(cfg["language"], _hostname(), now)
-    sent = _smtp_send(cfg["email"], subject, body)
+    if channel == "ntfy":
+        missing = ntfy_missing_field(cfg["ntfy"])
+        if missing:
+            return errors.fail(result, "alerts.ntfy_incomplete", field=missing)
+        title, body = alert_texts.render_test(cfg["language"], _hostname(), now, channel="push")
+        sent = _ntfy_send(cfg["ntfy"], title, body, 3, ["white_check_mark"])
+        key = "send_ntfy"
+    else:
+        missing = email_missing_field(cfg["email"])
+        if missing:
+            return errors.fail(result, "alerts.email_incomplete", field=missing)
+        subject, body = alert_texts.render_test(cfg["language"], _hostname(), now)
+        sent = _smtp_send(cfg["email"], subject, body)
+        key = "send"
     if sent["success"]:
         def ok(state: dict[str, Any]) -> None:
-            state["send"].update({"last_attempt": now, "last_success": _iso(now), "last_error": None})
+            state[key].update({"last_attempt": now, "last_success": _iso(now), "last_error": None})
         _mutate(ok)
         return {"success": True}
     return sent
@@ -880,6 +1045,12 @@ def send_test() -> dict[str, Any]:
 def _deliver(cfg: dict[str, Any], entries: list[dict[str, Any]], now: float) -> dict[str, Any]:
     subject, body = alert_texts.render_digest(cfg["language"], _hostname(), entries, now)
     return _smtp_send(cfg["email"], subject, body)
+
+
+def _deliver_push(cfg: dict[str, Any], entries: list[dict[str, Any]], now: float) -> dict[str, Any]:
+    title, body = alert_texts.render_digest(cfg["language"], _hostname(), entries, now)
+    priority, tags = _push_priority_and_tags(entries)
+    return _ntfy_send(cfg["ntfy"], title, body, priority, tags)
 
 
 # --------------------------------------------------------------------------
@@ -925,9 +1096,9 @@ def _tick(force: bool, now: float) -> dict[str, Any]:
             pass
         return {"ran": True, "error": str(exc)}
 
-    if to_send:
-        result = _deliver(cfg, to_send, now)
-        _mutate(lambda s: _record_send(s, to_send, result, now))
+    for channel, entries in (to_send or {}).items():
+        result = _deliver(cfg, entries, now) if channel == "email" else _deliver_push(cfg, entries, now)
+        _mutate(lambda s, ch=channel, en=entries, res=result: _record_send(s, en, res, now, ch))
     return {"ran": True, "sent": bool(to_send)}
 
 
@@ -995,11 +1166,13 @@ def get_overview(history_limit: int = 100) -> dict[str, Any]:
         if not a.get("acked") and a["severity"] != "info":
             counts["unacked"] += 1
     send = state["send"]
+    send_ntfy = state["send_ntfy"]
     last_epoch = state.get("last_tick_epoch")
     stale = bool(cfg["enabled"] and last_epoch is not None and time.time() - last_epoch > 5 * TICK_SECONDS)
     return {
         "enabled": cfg["enabled"],
-        "email_enabled": cfg["email"]["enabled"] and email_missing_field(cfg["email"]) is None,
+        "email_enabled": _channel_ready(cfg, "email"),
+        "ntfy_enabled": _channel_ready(cfg, "ntfy"),
         "active": alerts,
         "counts": counts,
         "history": list(reversed(state["history"]))[:history_limit],
@@ -1008,6 +1181,7 @@ def get_overview(history_limit: int = 100) -> dict[str, Any]:
         "engine_error": state.get("last_error"),
         "outbox": len(state["outbox"]),
         "send": {"last_success": send.get("last_success"), "last_error": send.get("last_error")},
+        "send_ntfy": {"last_success": send_ntfy.get("last_success"), "last_error": send_ntfy.get("last_error")},
     }
 
 

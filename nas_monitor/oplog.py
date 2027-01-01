@@ -21,7 +21,6 @@ avoid juggling two read/modify/write cycles for related data:
 
 from __future__ import annotations
 
-import itertools
 from datetime import datetime, timezone
 from typing import Any
 
@@ -31,9 +30,6 @@ STATE_FILE = "oplog.json"
 DEFAULT_MAX_ENTRIES = 50
 MIN_MAX_ENTRIES = 10
 MAX_MAX_ENTRIES = 1000
-
-_id_counter = itertools.count(1)
-
 
 def _load() -> dict[str, Any]:
     data = state_store.load(STATE_FILE, default=None)

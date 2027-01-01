@@ -79,7 +79,6 @@ def docker(monkeypatch):
 def test_unavailable_when_socket_missing(monkeypatch, tmp_path):
     monkeypatch.setattr(docker_manage, "SOCKET_PATH", str(tmp_path / "none.sock"))
     assert docker_manage.list_containers() == {"available": False, "containers": []}
-    assert docker_manage.is_available() is False
 
 
 def test_list_containers_shapes_and_dedupes_ports(docker):

@@ -151,18 +151,30 @@ nie przypomina się; wraca, gdy sytuacja się pogorszy). Sprawdzenie, które nie
 może się wykonać (np. Docker nie odpowiada), nigdy nie jest traktowane jako
 "wszystko w porządku" - istniejące alerty zostają.
 
-E-mail przez SMTP (STARTTLS, SSL/TLS albo bez szyfrowania w zaufanej sieci
-lokalnej); **certyfikat serwera jest zawsze weryfikowany**. Lista
-**gotowych ustawień** (Gmail, INT.pl, Interia, Onet, Proton Mail, iCloud, Yahoo,
-Outlook.com, Microsoft 365) wypełnia serwer, port i szyfrowanie jednym
-kliknięciem i pokazuje podpowiedź, co trzeba wcześniej włączyć u dostawcy (np.
-hasło aplikacji w Gmailu); pola zostają edytowalne, a ręczna zmiana przełącza
-listę z powrotem na "własny serwer". Uwaga: **Outlook.com i Microsoft 365
-wymagają dziś OAuth2** (logowanie hasłem, także hasłem aplikacji, jest wyłączane),
-którego panel nie obsługuje - te wpisy są na liście z ostrzeżeniem. Hasło SMTP trafia do `/etc/nas-monitor` (tylko root) i nigdy
+**Dwa niezależne kanały powiadomień** (każdy osobno włączany, z własnym
+przyciskiem testowym; gdy jeden zawiedzie, drugi działa dalej i nie dostaje
+duplikatów przy ponawianiu):
+
+- **Push na telefon (ntfy)** - polecany, bo nie wymaga żadnej poczty. Instalujesz
+  aplikację ntfy (Android, iPhone), subskrybujesz wybrany temat i gotowe; konto
+  nie jest potrzebne. Domyślny serwer to publiczny `https://ntfy.sh`, ale można
+  wskazać własny (opcjonalny token dostępu). Na publicznym serwerze nazwa
+  tematu jest jedynym "hasłem" - przycisk generuje długą, losową nazwę. Priorytet
+  powiadomienia zależy od wagi alertu (krytyczny = pilny), a wiadomości idą
+  bezpiecznie przez HTTPS ze zweryfikowanym certyfikatem. Token nie wraca do
+  przeglądarki, a nazwa tematu nie trafia do logu operacji.
+- **E-mail przez SMTP** (STARTTLS, SSL/TLS albo bez szyfrowania w zaufanej sieci
+  lokalnej) z ręcznie wpisanymi ustawieniami serwera; **certyfikat serwera jest
+  zawsze weryfikowany**. Gotowych ustawień dla dostawców nie ma celowo - poczta
+  darmowa często wymaga dodatkowych przełączników, haseł aplikacji albo (Outlook,
+  Microsoft 365) OAuth2, którego panel nie obsługuje. Przy Gmailu użyj hasła
+  aplikacji.
+
+Hasło SMTP (i token ntfy) trafia do `/etc/nas-monitor` (tylko root) i nigdy
 nie wraca do przeglądarki; jest w kopii zapasowej konfiguracji. Gdy serwer
-SMTP nie odpowiada, wiadomości czekają w kolejce i są ponawiane co 5 minut (do
-72 godz.). Przycisk "Zapisz i wyślij testowy e-mail" sprawdza całą drogę.
+nie odpowiada, wiadomości czekają w kolejce i są ponawiane co 5 minut (do
+72 godz.). Przyciski "Zapisz i wyślij testowy e-mail" / "...testowy push"
+sprawdzają całą drogę.
 Język wiadomości (PL/EN) ustawia się osobno.
 
 **Regularne kontrole zdrowia** (ta sama zakładka):

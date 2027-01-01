@@ -1035,12 +1035,20 @@ def api_alerts_config():
 
 @app.route("/api/alerts/test", methods=["POST"])
 def api_alerts_test():
-    result = alerts.send_test()
-    recipients = ", ".join(alerts.load_config()["email"]["to"])
+    channel = _json_body().get("channel", "email")
+    if channel not in alerts.CHANNELS:
+        return _fail_json(errors.fail({"success": False}, "alerts.invalid_value", field="channel"))
+    result = alerts.send_test(channel)
+    cfg = alerts.load_config()
+    if channel == "ntfy":
+        # The topic is the only secret of a public ntfy server - keep it out of the log.
+        action, params = "test_push", {}
+    else:
+        action, params = "test_email", {"to": ", ".join(cfg["email"]["to"])}
     if not result["success"]:
-        oplog.log_event("alerts", "test_email", "failure", params={"to": recipients}, message=result.get("error_code", ""), error_context=result.get("error_context"))
+        oplog.log_event("alerts", action, "failure", params=params, message=result.get("error_code", ""), error_context=result.get("error_context"))
         return _fail_json(result)
-    oplog.log_event("alerts", "test_email", "success", params={"to": recipients})
+    oplog.log_event("alerts", action, "success", params=params)
     return jsonify({"success": True})
 
 

@@ -983,34 +983,8 @@ def test_every_alerts_and_health_error_code_is_translated(lang):
 def test_every_alert_and_health_log_entry_is_translated(lang):
     text = open(os.path.join(I18N_DIR, f"{lang}.js"), encoding="utf-8").read()
     log = text[text.index("\n  log: {"):]
-    for ns, actions in (("alerts", ["config_save", "test_email", "ack", "unack", "history_clear"]),
+    for ns, actions in (("alerts", ["config_save", "test_email", "test_push", "ack", "unack", "history_clear"]),
                         ("health", ["scrub_start", "scrub_stop", "scrub_schedule_enable", "smartd_apply", "smartd_restore"])):
         body = _block(log, ns, 4)
         for action in actions:
             assert f"      {action}: {{ success:" in body and "failure:" in body, (lang, ns, action)
-
-
-@pytest.mark.parametrize("lang", ["pl", "en"])
-def test_every_smtp_provider_preset_has_a_hint(lang):
-    import re
-    js = open(os.path.join(I18N_DIR, "..", "dashboard.js"), encoding="utf-8").read()
-    block = js[js.index("const ALERT_PROVIDERS = ["):]
-    block = block[: block.index("];")]
-    ids = re.findall(r'\{ id: "([a-z0-9]+)"', block)
-    assert len(ids) >= 8
-    text = open(os.path.join(I18N_DIR, f"{lang}.js"), encoding="utf-8").read()
-    for pid in ids:
-        assert f"\n      hint_{pid}: \"" in text, (lang, pid)
-
-
-def test_smtp_presets_use_a_valid_security_and_port():
-    import re
-    js = open(os.path.join(I18N_DIR, "..", "dashboard.js"), encoding="utf-8").read()
-    block = js[js.index("const ALERT_PROVIDERS = ["):]
-    block = block[: block.index("];")]
-    rows = re.findall(r'host: "([^"]+)",\s+port: (\d+), security: "(\w+)"', block)
-    assert rows
-    for host, port, security in rows:
-        assert security in alerts.SECURITY_MODES if hasattr(alerts, "SECURITY_MODES") else security in ("starttls", "ssl", "none")
-        assert 1 <= int(port) <= 65535
-        assert (security == "ssl") == (port == "465"), host

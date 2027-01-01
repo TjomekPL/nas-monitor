@@ -39,11 +39,6 @@ def get_label(serial: str) -> str:
     return data.get(serial, "") if isinstance(data, dict) else ""
 
 
-def get_all_labels() -> dict[str, str]:
-    data = state_store.load(LABELS_FILE, default={})
-    return dict(data) if isinstance(data, dict) else {}
-
-
 def set_label(serial: str, label: str) -> dict[str, Any]:
     """label="" removes any existing label for this serial (back to
     showing nothing but the raw device name)."""

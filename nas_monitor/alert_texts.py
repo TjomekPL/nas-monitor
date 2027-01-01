@@ -203,6 +203,7 @@ _MISC = {
         "footer": "Szczegóły i wyciszanie: panel nas-monitor, zakładka Alerty.",
         "test_subject": "[{host}] Test powiadomień NAS",
         "test_body": "To jest wiadomość testowa z panelu nas-monitor.\nJeśli ją czytasz, wysyłanie alertów e-mailem działa.\n\nHost: {host}\nCzas: {time}",
+        "test_body_push": "To jest wiadomość testowa z panelu nas-monitor.\nJeśli ją widzisz na telefonie, powiadomienia push działają.\n\nHost: {host}\nCzas: {time}",
     },
     "en": {
         "subject_many": "[{host}] NAS alerts: {count}",
@@ -210,6 +211,7 @@ _MISC = {
         "footer": "Details and muting: nas-monitor panel, Alerts tab.",
         "test_subject": "[{host}] NAS notification test",
         "test_body": "This is a test message from the nas-monitor panel.\nIf you can read it, e-mail alerts are working.\n\nHost: {host}\nTime: {time}",
+        "test_body_push": "This is a test message from the nas-monitor panel.\nIf you can see it on your phone, push notifications are working.\n\nHost: {host}\nTime: {time}",
     },
 }
 
@@ -290,6 +292,7 @@ def render_digest(lang: str, host: str, entries: list[dict[str, Any]], now: floa
     return subject, "\n".join(body_lines)
 
 
-def render_test(lang: str, host: str, now: float) -> tuple[str, str]:
+def render_test(lang: str, host: str, now: float, channel: str = "email") -> tuple[str, str]:
     misc = _MISC[_lang(lang)]
-    return misc["test_subject"].format(host=host), misc["test_body"].format(host=host, time=_stamp(now))
+    body_key = "test_body_push" if channel == "push" else "test_body"
+    return misc["test_subject"].format(host=host), misc[body_key].format(host=host, time=_stamp(now))

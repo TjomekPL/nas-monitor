@@ -94,14 +94,6 @@ def _shape(c: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def is_available() -> bool:
-    try:
-        status, _ = _request("GET", "/_ping", timeout=3)
-        return status == 200
-    except (OSError, http.client.HTTPException):
-        return False
-
-
 def list_containers() -> dict[str, Any]:
     try:
         status, body = _request("GET", "/containers/json?all=1")

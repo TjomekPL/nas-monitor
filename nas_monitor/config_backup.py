@@ -5,7 +5,7 @@ Backup of everything this tool configures that is NOT stored on the data
 disks themselves, plus a restore for a freshly reinstalled system:
 
   - panel state (/etc/nas-monitor: admin account, session key, TLS cert,
-    operations log, layout, alert settings incl. the SMTP password, ...)
+    operations log, layout, alert settings incl. the SMTP password and ntfy token, ...)
   - Samba: smb.conf, the managed shares file, the SMB password database
     (NT hashes, via pdbedit) - so SMB passwords survive too
   - system users and groups the tool manages (uid/gid, display name,
@@ -22,7 +22,7 @@ accounts and overwrites credentials, and is used exactly when the panel
 itself may not be running.
 
 The archive contains secrets (admin password hash, session-signing key,
-TLS private key, SMB hashes, SSH private keys, SMTP password) - treat it like a password
+TLS private key, SMB hashes, SSH private keys, SMTP password, ntfy token) - treat it like a password
 file. It is only ever created on an explicit authenticated request and
 never written to the server's disk by the panel.
 """

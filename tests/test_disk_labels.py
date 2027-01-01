@@ -9,7 +9,13 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from nas_monitor import disk_labels  # noqa: E402
+from nas_monitor import disk_labels, state_store  # noqa: E402
+
+
+def _saved_labels():
+    """Everything stored, read straight from the state file."""
+    data = state_store.load(disk_labels.LABELS_FILE, default={})
+    return dict(data) if isinstance(data, dict) else {}
 
 
 class DiskLabelsTestCase(unittest.TestCase):
@@ -60,21 +66,21 @@ class TestSetLabel(DiskLabelsTestCase):
     def test_no_op_for_empty_serial(self):
         result = disk_labels.set_label("", "dane")
         self.assertTrue(result["success"])
-        self.assertEqual(disk_labels.get_all_labels(), {})
+        self.assertEqual(_saved_labels(), {})
 
     def test_returns_success_result(self):
         result = disk_labels.set_label("G0Z056222", "dane")
         self.assertTrue(result["success"])
 
 
-class TestGetAllLabels(DiskLabelsTestCase):
+class TestStoredLabels(DiskLabelsTestCase):
     def test_empty_dict_when_nothing_saved(self):
-        self.assertEqual(disk_labels.get_all_labels(), {})
+        self.assertEqual(_saved_labels(), {})
 
     def test_returns_everything_saved(self):
         disk_labels.set_label("SERIAL-A", "dysk-a")
         disk_labels.set_label("SERIAL-B", "dysk-b")
-        self.assertEqual(disk_labels.get_all_labels(), {"SERIAL-A": "dysk-a", "SERIAL-B": "dysk-b"})
+        self.assertEqual(_saved_labels(), {"SERIAL-A": "dysk-a", "SERIAL-B": "dysk-b"})
 
 
 if __name__ == "__main__":
