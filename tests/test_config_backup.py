@@ -64,6 +64,16 @@ class BackupCase(unittest.TestCase):
 
 
 class TestCreate(BackupCase):
+    def test_alert_settings_are_kept_but_runtime_state_and_locks_are_not(self):
+        for name in ("alerts_config.json", "alerts_state.json", "alerts-state.lock", "alerts-leader.lock"):
+            self.write(os.path.join(self.state, name), "{}")
+        _path, data = self.archive_to_file()
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+            names = set(tar.getnames())
+        self.assertIn("state/alerts_config.json", names)
+        self.assertNotIn("state/alerts_state.json", names)
+        self.assertFalse([n for n in names if n.endswith(".lock")])
+
     def test_archive_contents(self):
         _path, data = self.archive_to_file()
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:

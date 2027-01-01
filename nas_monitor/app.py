@@ -18,7 +18,7 @@ from flask import Flask, Response, jsonify, redirect, render_template, request, 
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, disk_labels, layout, raid_mutate, system_update, state_store, config_backup, quota, errors, docker_manage
+from nas_monitor import monitor, users, smb, smb_shares, ssh_keys, network, network_mutate, oplog, auth, system_stats, update_manager, disk_mutate, disk_labels, layout, raid_mutate, system_update, state_store, config_backup, quota, errors, docker_manage, alerts, health_schedule
 
 # Every account that gets SMB access lands here by default - removable
 # afterward like any other group (just uncheck it in the edit form).
@@ -994,6 +994,120 @@ def _docker_name(container_id: str) -> str:
         if container_id.startswith(c["id"]) or c["id"].startswith(container_id[:12]):
             return c["name"] or c["id"]
     return container_id[:12]
+
+
+# --------------------------------------------------------------------
+# Alerts (engine: nas_monitor/alerts.py) and the routine health jobs
+# (scrub + smartd: nas_monitor/health_schedule.py)
+# --------------------------------------------------------------------
+
+alerts.start_background()
+
+
+@app.before_request
+def _ensure_alert_engine():
+    # No-op once the tick thread runs; restarts it in a worker that was
+    # forked after import (e.g. if gunicorn is ever run with --preload).
+    alerts.start_background()
+    return None
+
+
+def _fail_json(result, status=400):
+    return jsonify({"success": False, "error_code": result["error_code"], "error_context": result.get("error_context", {})}), status
+
+
+@app.route("/api/alerts")
+def api_alerts():
+    return jsonify(alerts.get_overview())
+
+
+@app.route("/api/alerts/config", methods=["GET", "POST"])
+def api_alerts_config():
+    if request.method == "GET":
+        return jsonify({"success": True, "config": alerts.public_config()})
+    result = alerts.save_config(_json_body())
+    if not result["success"]:
+        oplog.log_event("alerts", "config_save", "failure", message=result.get("error_code", ""), error_context=result.get("error_context"))
+        return _fail_json(result)
+    oplog.log_event("alerts", "config_save", "success")
+    return jsonify({"success": True, "config": result["config"]})
+
+
+@app.route("/api/alerts/test", methods=["POST"])
+def api_alerts_test():
+    result = alerts.send_test()
+    recipients = ", ".join(alerts.load_config()["email"]["to"])
+    if not result["success"]:
+        oplog.log_event("alerts", "test_email", "failure", params={"to": recipients}, message=result.get("error_code", ""), error_context=result.get("error_context"))
+        return _fail_json(result)
+    oplog.log_event("alerts", "test_email", "success", params={"to": recipients})
+    return jsonify({"success": True})
+
+
+@app.route("/api/alerts/check", methods=["POST"])
+def api_alerts_check():
+    """Run every check right now (except the slow apt refresh)."""
+    alerts.run_tick(force=True)
+    return jsonify(alerts.get_overview())
+
+
+@app.route("/api/alerts/ack", methods=["POST"])
+def api_alerts_ack():
+    data = _json_body()
+    key = _field(data, "key")
+    ack = data.get("ack", True)
+    if not isinstance(ack, bool):
+        ack = True
+    result = alerts.set_ack(key, ack)
+    action = "ack" if ack else "unack"
+    if not result["success"]:
+        return _fail_json(result, 404)
+    oplog.log_event("alerts", action, "success", params={"alert": key})
+    return jsonify({"success": True})
+
+
+@app.route("/api/alerts/history/clear", methods=["POST"])
+def api_alerts_history_clear():
+    alerts.clear_history()
+    oplog.log_event("alerts", "history_clear", "success")
+    return jsonify({"success": True})
+
+
+@app.route("/api/health-schedule")
+def api_health_schedule():
+    return jsonify({
+        "scrub": health_schedule.scrub_status(alerts.scrub_info()),
+        "smartd": health_schedule.smartd_status(),
+    })
+
+
+def _health_result(result, action, params=None):
+    if not result["success"]:
+        oplog.log_event("health", action, "failure", params=params or {}, message=result.get("error_code", ""), error_context=result.get("error_context"))
+        return _fail_json(result)
+    oplog.log_event("health", action, "success", params=params or {})
+    return jsonify({"success": True})
+
+
+@app.route("/api/health-schedule/scrub/enable", methods=["POST"])
+def api_health_scrub_enable():
+    return _health_result(health_schedule.enable_scrub_schedule(), "scrub_schedule_enable")
+
+
+@app.route("/api/health-schedule/scrub/<name>/<action>", methods=["POST"])
+def api_health_scrub_control(name, action):
+    result = health_schedule.scrub_control(name, action)
+    return _health_result(result, "scrub_start" if action == "start" else "scrub_stop", {"array": name})
+
+
+@app.route("/api/health-schedule/smartd/apply", methods=["POST"])
+def api_health_smartd_apply():
+    return _health_result(health_schedule.smartd_apply(), "smartd_apply")
+
+
+@app.route("/api/health-schedule/smartd/restore", methods=["POST"])
+def api_health_smartd_restore():
+    return _health_result(health_schedule.smartd_restore(), "smartd_restore")
 
 
 def quota_label(n) -> str:

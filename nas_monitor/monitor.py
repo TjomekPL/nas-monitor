@@ -192,6 +192,24 @@ _KEY_ATA_ATTRS = {
 }
 
 
+def _latest_selftest_failed(data: dict[str, Any]) -> bool | None:
+    """Did the newest COMPLETED ATA self-test end in a failure? The status
+    byte's high nibble is the result: 0 ok, 1 aborted by host, 2 interrupted
+    by reset (both harmless - a reboot cuts a test short), 3-8 real
+    failures (fatal error, read/servo/electrical failure...), 15 still
+    running. None when the disk has no self-test log at all."""
+    log = ((data.get("ata_smart_self_test_log") or {}).get("standard") or {}).get("table") or []
+    for entry in log:  # newest first
+        value = (entry.get("status") or {}).get("value")
+        if not isinstance(value, int):
+            continue
+        nibble = value >> 4
+        if nibble == 15:
+            continue
+        return 3 <= nibble <= 8
+    return None
+
+
 def get_smart_health(device_path: str) -> dict[str, Any]:
     """Return a normalized SMART health summary for one device.
 
@@ -205,6 +223,7 @@ def get_smart_health(device_path: str) -> dict[str, Any]:
         "temperature_c": None,
         "power_on_hours": None,
         "attributes": {},
+        "selftest_failed": None,
         "error": None,
     }
 
@@ -247,6 +266,7 @@ def get_smart_health(device_path: str) -> dict[str, Any]:
         return result
 
     # --- ATA/SATA/SAS path ---
+    result["selftest_failed"] = _latest_selftest_failed(data)
     table = (data.get("ata_smart_attributes") or {}).get("table", [])
     attrs = {}
     for entry in table:

@@ -1662,3 +1662,93 @@ a.docker-port:hover { border-color: var(--accent, var(--border)); }
 span.docker-port { color: var(--text-muted); }
 .docker-actions-cell { white-space: nowrap; text-align: right; }
 .docker-actions-cell .link-btn { margin-left: 10px; }
+
+/* ---------------------------------------------------------------------
+   Alerts tab
+   ------------------------------------------------------------------- */
+
+.tab-badge {
+  display: inline-block;
+  min-width: 18px;
+  margin-left: 7px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: center;
+  color: #fff;
+  background: var(--warn);
+}
+.tab-badge[data-severity="critical"] { background: var(--crit); }
+
+.alerts-banner { cursor: pointer; }
+.alerts-banner:hover { filter: brightness(0.97); }
+
+.alerts-card { margin-bottom: 14px; }
+.alerts-card .form-error:empty { display: none; }
+.alerts-card h4 { margin: 14px 0 6px; font-size: 13.5px; }
+.alerts-card > .subtitle { margin: 4px 0 6px; }
+.alerts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 0 14px;
+}
+.health-block + .health-block { margin-top: 18px; padding-top: 4px; border-top: 1px solid var(--border); }
+.health-block .update-row { padding-bottom: 2px; }
+.health-block .updates-card-actions { margin-top: 6px; }
+
+.alert-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--border);
+}
+.alert-row:last-child { border-bottom: none; }
+.alert-row.acked { opacity: 0.6; }
+.alert-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.alert-row[data-severity="critical"] .alert-dot { background: var(--crit); }
+.alert-row[data-severity="warning"] .alert-dot { background: var(--warn); }
+.alert-row[data-severity="info"] .alert-dot { background: var(--accent); }
+.alert-body { flex: 1; min-width: 0; }
+.alert-text { font-weight: 600; font-size: 14px; word-break: break-word; }
+
+.alerts-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.alerts-table th,
+.alerts-table td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.alerts-table thead th { color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.alerts-table td.nowrap { white-space: nowrap; }
+.alert-event {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+.alert-event[data-event="raised"][data-severity="critical"] { color: var(--crit); border-color: var(--crit); }
+.alert-event[data-event="raised"][data-severity="warning"],
+.alert-event[data-event="reminder"] { color: var(--warn); border-color: var(--warn); }
+.alert-event[data-event="resolved"] { color: var(--ok); border-color: var(--ok); }
+.alert-body .sub { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+.alerts-card form > label.inline:first-child { margin: 8px 0 14px; }
+.health-block button:not(.link-btn) {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 13px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+}
+.health-block button:not(.link-btn):hover { border-color: var(--accent); }
+.health-block .update-row button { margin-left: auto; }

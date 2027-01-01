@@ -5685,3 +5685,630 @@ window.i18n.onLanguageChange(() => {
 });
 loadDocker();
 setInterval(loadDocker, REFRESH_MS);
+
+
+// --------------------------------------------------------------------
+// Alerts tab - the engine itself lives on the server (nas_monitor/
+// alerts.py) and keeps running with the panel closed; this is its
+// window: the active alerts, the history, the settings (including
+// SMTP) and the routine health jobs (scrub + smartd). The tab badge and
+// the banner under the header stay current from anywhere in the panel.
+// Alert texts come from i18n templates filled with the alert's params;
+// everything is inserted with textContent - names of containers,
+// mounts and shares are not trusted markup.
+// --------------------------------------------------------------------
+
+const alertsTabBtnEl = document.querySelector('.tab-btn[data-tab="alerts"]');
+const alertsTabBadge = document.getElementById("alerts-tab-badge");
+const alertsBannerEl = document.getElementById("alerts-banner");
+const alertsStatusLine = document.getElementById("alerts-status-line");
+const alertsEngineBanner = document.getElementById("alerts-engine-banner");
+const alertsSendBanner = document.getElementById("alerts-send-banner");
+const alertsActiveEl = document.getElementById("alerts-active");
+const alertsHistoryEl = document.getElementById("alerts-history");
+const alertsForm = document.getElementById("alerts-config-form");
+const alertsConfigError = document.getElementById("alerts-config-error");
+const alertsCheckBtn = document.getElementById("alerts-check-btn");
+const alertsSaveBtn = document.getElementById("alerts-save-btn");
+const alertsTestBtn = document.getElementById("alerts-test-btn");
+let lastAlertsData = null;
+let lastAlertsListSignature = "";
+let alertsFormDirty = false;
+let alertsPasswordSet = false;
+
+function alertSeverityLabel(severity) {
+  if (severity === "critical") return t("ui.alerts.sevCritical");
+  if (severity === "warning") return t("ui.alerts.sevWarning");
+  return t("ui.alerts.sevInfo");
+}
+
+function alertParams(alert) {
+  const params = {};
+  for (const [key, value] of Object.entries(alert.params || {})) {
+    params[key] = value === null || value === undefined ? "?" : value;
+  }
+  params.subject = alert.subject || "";
+  if ("free_bytes" in params) params.free = formatBytesIec(params.free_bytes);
+  if ("used_bytes" in params) params.used = formatBytesIec(params.used_bytes);
+  if ("limit_bytes" in params) params.limit = formatBytesIec(params.limit_bytes);
+  return params;
+}
+
+function alertText(alert) {
+  return t("ui.alerts.kind." + alert.kind, alertParams(alert));
+}
+
+async function alertsPost(url, body) {
+  const options = { method: "POST" };
+  if (body !== undefined) {
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify(body);
+  }
+  const res = await fetch(url, options);
+  let data = {};
+  try {
+    data = await res.json();
+  } catch (err) {
+    data = {};
+  }
+  return { res, data, ok: res.ok && data.success !== false };
+}
+
+function renderAlertsActive(data) {
+  alertsActiveEl.textContent = "";
+  if (!data.active.length) {
+    emptyState(alertsActiveEl, t("ui.alerts.activeEmpty"));
+    return;
+  }
+  for (const alert of data.active) {
+    const row = document.createElement("div");
+    row.className = "alert-row" + (alert.acked ? " acked" : "");
+    row.dataset.severity = alert.severity;
+
+    const dot = document.createElement("span");
+    dot.className = "alert-dot";
+
+    const body = document.createElement("div");
+    body.className = "alert-body";
+    const text = document.createElement("div");
+    text.className = "alert-text";
+    text.textContent = alertText(alert);
+    const sub = document.createElement("div");
+    sub.className = "sub";
+    const parts = [alertSeverityLabel(alert.severity), t("ui.alerts.since", { time: fmtLogTime(alert.since) })];
+    if (alert.acked) parts.push(t("ui.alerts.acked"));
+    sub.textContent = parts.join(" \u00b7 ");
+    body.append(text, sub);
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "link-btn";
+    btn.textContent = alert.acked ? t("ui.alerts.unackBtn") : t("ui.alerts.ackBtn");
+    btn.addEventListener("click", () => ackAlert(alert, !alert.acked));
+
+    row.append(dot, body, btn);
+    alertsActiveEl.appendChild(row);
+  }
+}
+
+function alertEventLabel(event) {
+  if (event === "resolved") return t("ui.alerts.eventResolved");
+  if (event === "reminder") return t("ui.alerts.eventReminder");
+  return t("ui.alerts.eventRaised");
+}
+
+function renderAlertsHistory(data) {
+  alertsHistoryEl.textContent = "";
+  if (!data.history.length) {
+    emptyState(alertsHistoryEl, t("ui.alerts.historyEmpty"));
+    return;
+  }
+  const table = document.createElement("table");
+  table.className = "alerts-table";
+  table.innerHTML = `<thead><tr><th>${t("ui.alerts.colTime")}</th><th>${t("ui.alerts.colEvent")}</th><th>${t("ui.alerts.colDetails")}</th><th>${t("ui.alerts.colMail")}</th></tr></thead>`;
+  const tbody = document.createElement("tbody");
+  for (const entry of data.history) {
+    const tr = document.createElement("tr");
+    const tdTime = document.createElement("td");
+    tdTime.className = "nowrap";
+    tdTime.textContent = fmtLogTime(entry.ts);
+    const tdEvent = document.createElement("td");
+    const badge = document.createElement("span");
+    badge.className = "alert-event";
+    badge.dataset.event = entry.event;
+    badge.dataset.severity = entry.severity;
+    badge.textContent = alertEventLabel(entry.event);
+    tdEvent.appendChild(badge);
+    const tdText = document.createElement("td");
+    tdText.textContent = alertText(entry);
+    const tdMail = document.createElement("td");
+    tdMail.className = "nowrap";
+    tdMail.textContent = entry.emailed === true ? t("ui.alerts.mailSent") : entry.emailed === false ? t("ui.alerts.mailPending") : t("ui.alerts.mailNone");
+    tr.append(tdTime, tdEvent, tdText, tdMail);
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  alertsHistoryEl.appendChild(table);
+}
+
+function renderAlertsStatus(data) {
+  if (!data.enabled) {
+    alertsStatusLine.textContent = t("ui.alerts.engineOff");
+  } else if (!data.last_check) {
+    alertsStatusLine.textContent = t("ui.alerts.lastCheckNever");
+  } else {
+    alertsStatusLine.textContent = t("ui.alerts.lastCheck", { time: fmtLogTime(data.last_check) });
+  }
+
+  let engineMessage = "";
+  if (data.enabled && data.engine_stale) engineMessage = t("ui.alerts.engineStale");
+  else if (data.engine_error) engineMessage = t("ui.alerts.engineError", { detail: data.engine_error });
+  alertsEngineBanner.textContent = engineMessage;
+  alertsEngineBanner.style.display = engineMessage ? "flex" : "none";
+
+  const sendError = data.send && data.send.last_error;
+  if (sendError) {
+    alertsSendBanner.textContent = t("ui.alerts.sendError", {
+      error: window.i18n.errorText(sendError.code, sendError.context),
+      count: data.outbox,
+    });
+    alertsSendBanner.style.display = "flex";
+  } else {
+    alertsSendBanner.style.display = "none";
+  }
+}
+
+function updateAlertsIndicators(data) {
+  const open = data.active.filter((a) => !a.acked && a.severity !== "info");
+  const critical = open.filter((a) => a.severity === "critical").length;
+  if (open.length) {
+    alertsTabBadge.textContent = String(open.length);
+    alertsTabBadge.dataset.severity = critical ? "critical" : "warning";
+    alertsTabBadge.style.display = "";
+  } else {
+    alertsTabBadge.style.display = "none";
+  }
+  if (critical) {
+    alertsBannerEl.className = "health-alert crit alerts-banner";
+    alertsBannerEl.textContent = t("ui.alertsBanner.critical", { count: critical });
+    alertsBannerEl.style.display = "block";
+  } else if (open.length) {
+    alertsBannerEl.className = "health-alert warn alerts-banner";
+    alertsBannerEl.textContent = t("ui.alertsBanner.warning", { count: open.length });
+    alertsBannerEl.style.display = "block";
+  } else {
+    alertsBannerEl.style.display = "none";
+  }
+}
+
+function applyAlertsOverview(data) {
+  lastAlertsData = data;
+  updateAlertsIndicators(data);
+  renderAlertsStatus(data);
+  const signature = JSON.stringify([data.active, data.history]);
+  if (signature === lastAlertsListSignature) return; // don't rebuild rows under the mouse
+  lastAlertsListSignature = signature;
+  renderAlertsActive(data);
+  renderAlertsHistory(data);
+}
+
+async function loadAlerts() {
+  try {
+    const res = await fetch("/api/alerts");
+    if (!res.ok) return;
+    applyAlertsOverview(await res.json());
+  } catch (err) {
+    // transient - keep what's on screen
+  }
+}
+
+async function ackAlert(alert, ack) {
+  try {
+    const { res, data, ok } = await alertsPost("/api/alerts/ack", { key: alert.key, ack });
+    if (!ok) showToast(apiErrorMessage(data, res), true);
+  } catch (err) {
+    showToast(t("msg.connectionErrorDetail", { detail: err.message }), true);
+  }
+  loadAlerts();
+}
+
+alertsBannerEl.addEventListener("click", () => activateTab("alerts", { refresh: true }));
+
+alertsCheckBtn.addEventListener("click", async () => {
+  alertsCheckBtn.disabled = true;
+  try {
+    const res = await fetch("/api/alerts/check", { method: "POST" });
+    if (res.ok) applyAlertsOverview(await res.json());
+  } catch (err) {
+    showToast(t("msg.connectionErrorDetail", { detail: err.message }), true);
+  } finally {
+    alertsCheckBtn.disabled = false;
+  }
+});
+
+document.getElementById("alerts-history-clear-btn").addEventListener("click", async () => {
+  if (!(await confirmDialog(t("msg.confirmAlertsHistoryClear"), { danger: true }))) return;
+  try {
+    await alertsPost("/api/alerts/history/clear");
+  } catch (err) {
+    showToast(t("msg.connectionErrorDetail", { detail: err.message }), true);
+  }
+  loadAlerts();
+});
+
+// ---- settings form ------------------------------------------------------
+
+const ALERT_FIELDS = {
+  enabled: document.getElementById("alerts-enabled"),
+  spaceWarn: document.getElementById("alerts-space-warn"),
+  tempWarn: document.getElementById("alerts-temp-warn"),
+  repeat: document.getElementById("alerts-repeat"),
+  services: document.getElementById("alerts-services"),
+  emailEnabled: document.getElementById("alerts-email-enabled"),
+  host: document.getElementById("alerts-email-host"),
+  port: document.getElementById("alerts-email-port"),
+  security: document.getElementById("alerts-email-security"),
+  username: document.getElementById("alerts-email-username"),
+  password: document.getElementById("alerts-email-password"),
+  passwordClear: document.getElementById("alerts-email-password-clear"),
+  from: document.getElementById("alerts-email-from"),
+  to: document.getElementById("alerts-email-to"),
+  language: document.getElementById("alerts-language"),
+};
+// Ready-made SMTP settings. Picking one only fills host/port/security; every
+// field stays editable, and editing them by hand switches back to "custom".
+const ALERT_PROVIDERS = [
+  { id: "gmail",   name: "Gmail",                       host: "smtp.gmail.com",          port: 587, security: "starttls" },
+  { id: "int",     name: "INT.pl",                      host: "poczta.int.pl",           port: 465, security: "ssl" },
+  { id: "interia", name: "Interia.pl",                  host: "poczta.interia.pl",       port: 465, security: "ssl" },
+  { id: "onet",    name: "Onet.pl",                     host: "smtp.poczta.onet.pl",     port: 465, security: "ssl" },
+  { id: "proton",  name: "Proton Mail",                 host: "smtp.protonmail.ch",      port: 587, security: "starttls" },
+  { id: "icloud",  name: "iCloud Mail",                 host: "smtp.mail.me.com",        port: 587, security: "starttls" },
+  { id: "yahoo",   name: "Yahoo Mail",                  host: "smtp.mail.yahoo.com",     port: 465, security: "ssl" },
+  { id: "outlook", name: "Outlook.com / Hotmail",       host: "smtp-mail.outlook.com",   port: 587, security: "starttls" },
+  { id: "m365",    name: "Microsoft 365",               host: "smtp.office365.com",      port: 587, security: "starttls" },
+];
+const alertsProviderSelect = document.getElementById("alerts-email-provider");
+const alertsProviderHint = document.getElementById("alerts-provider-hint");
+
+function buildAlertsProviderOptions() {
+  const current = alertsProviderSelect.value || "custom";
+  alertsProviderSelect.textContent = "";
+  const custom = document.createElement("option");
+  custom.value = "custom";
+  custom.textContent = t("ui.alerts.providerCustom");
+  alertsProviderSelect.appendChild(custom);
+  ALERT_PROVIDERS.forEach((prov) => {
+    const opt = document.createElement("option");
+    opt.value = prov.id;
+    opt.textContent = prov.name;
+    alertsProviderSelect.appendChild(opt);
+  });
+  alertsProviderSelect.value = current;
+}
+
+function detectAlertsProvider() {
+  const host = ALERT_FIELDS.host.value.trim().toLowerCase();
+  const port = Number(ALERT_FIELDS.port.value);
+  const found = ALERT_PROVIDERS.find((prov) =>
+    prov.host === host && prov.port === port && prov.security === ALERT_FIELDS.security.value);
+  return found ? found.id : "custom";
+}
+
+function updateAlertsProviderHint() {
+  const id = alertsProviderSelect.value;
+  alertsProviderHint.textContent = id === "custom"
+    ? ""
+    : t("ui.alerts.hint_" + id) + " " + t("ui.alerts.providerChanged");
+}
+
+function syncAlertsProvider() {
+  alertsProviderSelect.value = detectAlertsProvider();
+  updateAlertsProviderHint();
+}
+
+alertsProviderSelect.addEventListener("change", () => {
+  const prov = ALERT_PROVIDERS.find((p) => p.id === alertsProviderSelect.value);
+  if (prov) {
+    ALERT_FIELDS.host.value = prov.host;
+    ALERT_FIELDS.port.value = prov.port;
+    ALERT_FIELDS.security.value = prov.security;
+  }
+  updateAlertsProviderHint();
+});
+[ALERT_FIELDS.host, ALERT_FIELDS.port].forEach((el) => el.addEventListener("input", syncAlertsProvider));
+ALERT_FIELDS.security.addEventListener("change", syncAlertsProvider);
+buildAlertsProviderOptions();
+window.i18n.onLanguageChange(() => {
+  buildAlertsProviderOptions();
+  updateAlertsProviderHint();
+});
+
+const alertsPasswordHint = document.getElementById("alerts-password-hint");
+const alertsPasswordClearRow = document.getElementById("alerts-password-clear-row");
+
+function updateAlertsPasswordHint() {
+  alertsPasswordHint.textContent = alertsPasswordSet ? t("ui.alerts.passwordSetHint") : "";
+  alertsPasswordClearRow.style.display = alertsPasswordSet ? "" : "none";
+}
+
+function fillAlertsForm(cfg) {
+  ALERT_FIELDS.enabled.checked = !!cfg.enabled;
+  alertsForm.querySelectorAll("input[data-rule]").forEach((input) => {
+    input.checked = !!cfg.rules[input.dataset.rule];
+  });
+  ALERT_FIELDS.spaceWarn.value = cfg.space_warn_percent;
+  ALERT_FIELDS.tempWarn.value = cfg.temp_warn_c;
+  ALERT_FIELDS.repeat.value = cfg.repeat_hours;
+  ALERT_FIELDS.services.value = (cfg.services || []).join(", ");
+  const email = cfg.email || {};
+  ALERT_FIELDS.emailEnabled.checked = !!email.enabled;
+  ALERT_FIELDS.host.value = email.host || "";
+  ALERT_FIELDS.port.value = email.port || 587;
+  ALERT_FIELDS.security.value = email.security || "starttls";
+  ALERT_FIELDS.username.value = email.username || "";
+  ALERT_FIELDS.password.value = "";
+  ALERT_FIELDS.passwordClear.checked = false;
+  ALERT_FIELDS.from.value = email.from || "";
+  ALERT_FIELDS.to.value = (email.to || []).join(", ");
+  ALERT_FIELDS.language.value = cfg.language || "pl";
+  alertsPasswordSet = !!email.password_set;
+  updateAlertsPasswordHint();
+  syncAlertsProvider();
+}
+
+function splitList(text) {
+  return text.split(/[,;\s]+/).map((part) => part.trim()).filter(Boolean);
+}
+
+function readAlertsForm() {
+  const rules = {};
+  alertsForm.querySelectorAll("input[data-rule]").forEach((input) => {
+    rules[input.dataset.rule] = input.checked;
+  });
+  const email = {
+    enabled: ALERT_FIELDS.emailEnabled.checked,
+    host: ALERT_FIELDS.host.value.trim(),
+    port: Number(ALERT_FIELDS.port.value),
+    security: ALERT_FIELDS.security.value,
+    username: ALERT_FIELDS.username.value.trim(),
+    from: ALERT_FIELDS.from.value.trim(),
+    to: splitList(ALERT_FIELDS.to.value),
+  };
+  // The server never sends the password back: an empty field means "keep".
+  if (ALERT_FIELDS.password.value) email.password = ALERT_FIELDS.password.value;
+  if (ALERT_FIELDS.passwordClear.checked) email.clear_password = true;
+  return {
+    enabled: ALERT_FIELDS.enabled.checked,
+    language: ALERT_FIELDS.language.value,
+    rules,
+    space_warn_percent: Number(ALERT_FIELDS.spaceWarn.value),
+    temp_warn_c: Number(ALERT_FIELDS.tempWarn.value),
+    repeat_hours: Number(ALERT_FIELDS.repeat.value),
+    services: splitList(ALERT_FIELDS.services.value),
+    email,
+  };
+}
+
+async function loadAlertsConfig({ force = false } = {}) {
+  if (alertsFormDirty && !force) return; // never overwrite what's being typed
+  try {
+    const res = await fetch("/api/alerts/config");
+    const data = await res.json();
+    if (res.ok && data.success) fillAlertsForm(data.config);
+  } catch (err) {
+    // transient
+  }
+}
+
+async function saveAlertsConfig() {
+  alertsConfigError.textContent = "";
+  try {
+    const { res, data, ok } = await alertsPost("/api/alerts/config", readAlertsForm());
+    if (!ok) {
+      alertsConfigError.textContent = apiErrorMessage(data, res);
+      return false;
+    }
+    alertsFormDirty = false;
+    fillAlertsForm(data.config);
+    showToast(t("msg.alertsSaved"));
+    loadAlerts();
+    return true;
+  } catch (err) {
+    alertsConfigError.textContent = t("msg.connectionErrorDetail", { detail: err.message });
+    return false;
+  }
+}
+
+alertsForm.addEventListener("input", () => { alertsFormDirty = true; });
+alertsForm.addEventListener("change", () => { alertsFormDirty = true; });
+alertsForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  alertsSaveBtn.disabled = true;
+  try {
+    await saveAlertsConfig();
+  } finally {
+    alertsSaveBtn.disabled = false;
+  }
+});
+
+alertsTestBtn.addEventListener("click", async () => {
+  alertsTestBtn.disabled = true;
+  try {
+    if (!(await saveAlertsConfig())) return;
+    const { res, data, ok } = await alertsPost("/api/alerts/test");
+    if (!ok) {
+      alertsConfigError.textContent = apiErrorMessage(data, res);
+      return;
+    }
+    showToast(t("msg.alertsTestSent"));
+    loadAlerts();
+  } catch (err) {
+    alertsConfigError.textContent = t("msg.connectionErrorDetail", { detail: err.message });
+  } finally {
+    alertsTestBtn.disabled = false;
+  }
+});
+
+// ---- routine health jobs: scrub + smartd --------------------------------
+
+const healthScrubStatus = document.getElementById("health-scrub-status");
+const healthScrubEnableBtn = document.getElementById("health-scrub-enable-btn");
+const healthScrubArrays = document.getElementById("health-scrub-arrays");
+const healthSmartdStatus = document.getElementById("health-smartd-status");
+const healthSmartdHint = document.getElementById("health-smartd-hint");
+const healthSmartdApplyBtn = document.getElementById("health-smartd-apply-btn");
+const healthSmartdRestoreBtn = document.getElementById("health-smartd-restore-btn");
+let lastHealthData = null;
+let lastHealthSignature = "";
+
+function scrubStateLabel(array) {
+  switch (array.action) {
+    case "idle": return t("ui.alerts.scrubIdle");
+    case "check": return array.percent !== null && array.percent !== undefined
+      ? t("ui.alerts.scrubRunning", { percent: array.percent })
+      : t("ui.alerts.scrubRunningNoPct");
+    case "recover": return t("ui.alerts.actionRecover");
+    case "resync": return t("ui.alerts.actionResync");
+    case "reshape": return t("ui.alerts.actionReshape");
+    case "repair": return t("ui.alerts.actionRepair");
+    default: return array.action || "?";
+  }
+}
+
+async function healthPost(url, okKey, params) {
+  try {
+    const { res, data, ok } = await alertsPost(url);
+    if (ok) showToast(t(okKey, params));
+    else showToast(apiErrorMessage(data, res), true);
+  } catch (err) {
+    showToast(t("msg.connectionErrorDetail", { detail: err.message }), true);
+  }
+  lastHealthSignature = "";
+  loadHealth();
+}
+
+async function scrubControl(array, action) {
+  if (action === "start" && !(await confirmDialog(t("msg.confirmScrubStart", { array: array.name })))) return;
+  await healthPost(
+    `/api/health-schedule/scrub/${encodeURIComponent(array.name)}/${action}`,
+    action === "start" ? "msg.scrubStarted" : "msg.scrubStopped",
+    { array: array.name },
+  );
+}
+
+function renderScrubArrays(scrub) {
+  healthScrubArrays.textContent = "";
+  if (!scrub.arrays.length) {
+    emptyState(healthScrubArrays, t("ui.alerts.scrubNoArrays"));
+    return;
+  }
+  const table = document.createElement("table");
+  table.className = "alerts-table";
+  table.innerHTML = `<thead><tr><th>${t("ui.alerts.colArray")}</th><th>${t("ui.alerts.colLevel")}</th><th>${t("ui.alerts.colScrubState")}</th><th>${t("ui.alerts.colLastScrub")}</th><th>${t("ui.alerts.colMismatch")}</th><th></th></tr></thead>`;
+  const tbody = document.createElement("tbody");
+  for (const array of scrub.arrays) {
+    const tr = document.createElement("tr");
+    const cells = [array.name, array.level, scrubStateLabel(array)];
+    cells.push(array.last_finished ? fmtLogTime(array.last_finished) : t("ui.alerts.scrubNever"));
+    cells.push(array.supported ? (array.mismatch_cnt === null || array.mismatch_cnt === undefined ? "\u2013" : String(array.mismatch_cnt)) : t("ui.alerts.scrubUnsupported"));
+    for (const text of cells) {
+      const td = document.createElement("td");
+      td.textContent = text;
+      tr.appendChild(td);
+    }
+    const tdAction = document.createElement("td");
+    tdAction.className = "docker-actions-cell";
+    if (array.supported && (array.action === "idle" || array.action === "check" || array.action === "repair")) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "link-btn";
+      const starting = array.action === "idle";
+      btn.textContent = starting ? t("ui.alerts.scrubStartBtn") : t("ui.alerts.scrubStopBtn");
+      btn.addEventListener("click", () => scrubControl(array, starting ? "start" : "stop"));
+      tdAction.appendChild(btn);
+    }
+    tr.appendChild(tdAction);
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  healthScrubArrays.appendChild(table);
+}
+
+function renderHealth(data) {
+  const scrub = data.scrub;
+  let scrubText;
+  if (scrub.method === "systemd") {
+    scrubText = scrub.next_run ? t("ui.alerts.scrubSystemd", { next: scrub.next_run }) : t("ui.alerts.scrubSystemdNoNext");
+  } else if (scrub.method === "cron") {
+    scrubText = t("ui.alerts.scrubCron");
+  } else {
+    scrubText = scrub.can_enable ? t("ui.alerts.scrubNone") : t("ui.alerts.scrubNoScheduler");
+  }
+  healthScrubStatus.textContent = scrubText;
+  healthScrubEnableBtn.style.display = scrub.method === "none" && scrub.can_enable ? "" : "none";
+  renderScrubArrays(scrub);
+
+  const smartd = data.smartd;
+  if (!smartd.installed) {
+    healthSmartdStatus.textContent = t("ui.alerts.smartdMissing");
+    healthSmartdHint.textContent = "";
+  } else {
+    healthSmartdStatus.textContent = smartd.active ? t("ui.alerts.smartdActive") : t("ui.alerts.smartdInactive");
+    healthSmartdHint.textContent = smartd.managed
+      ? t("ui.alerts.smartdManaged")
+      : t("ui.alerts.smartdUnmanaged") + " " + t("ui.alerts.smartdApplyHint");
+  }
+  healthSmartdApplyBtn.style.display = smartd.installed && smartd.service && !smartd.managed ? "" : "none";
+  healthSmartdRestoreBtn.style.display = smartd.managed && smartd.backup_exists ? "" : "none";
+}
+
+async function loadHealth() {
+  try {
+    const res = await fetch("/api/health-schedule");
+    if (!res.ok) return;
+    const data = await res.json();
+    const signature = JSON.stringify(data);
+    if (signature === lastHealthSignature) return;
+    lastHealthSignature = signature;
+    lastHealthData = data;
+    renderHealth(data);
+  } catch (err) {
+    // transient
+  }
+}
+
+healthScrubEnableBtn.addEventListener("click", () => healthPost("/api/health-schedule/scrub/enable", "msg.scrubScheduleEnabled"));
+healthSmartdApplyBtn.addEventListener("click", async () => {
+  if (!(await confirmDialog(t("msg.confirmSmartdApply")))) return;
+  await healthPost("/api/health-schedule/smartd/apply", "msg.smartdApplied");
+});
+healthSmartdRestoreBtn.addEventListener("click", async () => {
+  if (!(await confirmDialog(t("msg.confirmSmartdRestore")))) return;
+  await healthPost("/api/health-schedule/smartd/restore", "msg.smartdRestored");
+});
+
+tabRefreshFns.alerts = () => {
+  lastAlertsListSignature = "";
+  lastHealthSignature = "";
+  loadAlerts();
+  loadHealth();
+  loadAlertsConfig();
+};
+window.i18n.onLanguageChange(() => {
+  if (lastAlertsData) {
+    lastAlertsListSignature = "";
+    applyAlertsOverview(lastAlertsData);
+  }
+  if (lastHealthData) renderHealth(lastHealthData);
+  updateAlertsPasswordHint();
+});
+loadAlerts();
+loadHealth();
+loadAlertsConfig();
+setInterval(loadAlerts, REFRESH_MS);
+// The health view shells out to systemctl a few times: only poll it while
+// its tab is actually on screen.
+setInterval(() => {
+  if (alertsTabBtnEl.classList.contains("active")) loadHealth();
+}, REFRESH_MS);

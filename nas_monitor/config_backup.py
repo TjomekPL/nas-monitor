@@ -5,7 +5,7 @@ Backup of everything this tool configures that is NOT stored on the data
 disks themselves, plus a restore for a freshly reinstalled system:
 
   - panel state (/etc/nas-monitor: admin account, session key, TLS cert,
-    operations log, layout, ...)
+    operations log, layout, alert settings incl. the SMTP password, ...)
   - Samba: smb.conf, the managed shares file, the SMB password database
     (NT hashes, via pdbedit) - so SMB passwords survive too
   - system users and groups the tool manages (uid/gid, display name,
@@ -22,7 +22,7 @@ accounts and overwrites credentials, and is used exactly when the panel
 itself may not be running.
 
 The archive contains secrets (admin password hash, session-signing key,
-TLS private key, SMB hashes, SSH private keys) - treat it like a password
+TLS private key, SMB hashes, SSH private keys, SMTP password) - treat it like a password
 file. It is only ever created on an explicit authenticated request and
 never written to the server's disk by the panel.
 """
@@ -47,6 +47,9 @@ from nas_monitor import network, smb_shares, state_store, system_tools, users
 
 BACKUP_FORMAT = 1
 MANIFEST = "manifest.json"
+# Live runtime bookkeeping, meaningless on another system: restoring it would
+# resurrect stale "active alerts" until the next check clears them.
+_RUNTIME_STATE = {"alerts_state.json"}
 
 FSTAB = "/etc/fstab"
 MDADM_CONF = "/etc/mdadm/mdadm.conf"
@@ -118,7 +121,7 @@ def create_archive() -> bytes:
             for root, _dirs, names in os.walk(state_store.STATE_DIR):
                 for name in names:
                     full = os.path.join(root, name)
-                    if name.endswith(".tmp"):
+                    if name.endswith((".tmp", ".lock")) or name in _RUNTIME_STATE:
                         continue
                     data = _read_bytes(full)
                     if data is not None:

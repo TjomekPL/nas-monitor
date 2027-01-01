@@ -3,9 +3,13 @@
 /etc/nas-monitor state directory (the app creates its session key there
 on import), so all of those are redirected/stubbed for every test."""
 
+import os
 import tempfile
 
 import pytest
+
+# The alert engine's tick thread must never run inside the test suite.
+os.environ["NAS_MONITOR_NO_BACKGROUND"] = "1"
 
 # Must happen before any test module imports nas_monitor.app (which reads
 # or creates the secret key in STATE_DIR at import time).

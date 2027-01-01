@@ -116,6 +116,61 @@ plików między katalogami z różnymi limitami odbywa się jako kopiowanie.
 - Status widoczny też w pasku stanu (klik otwiera zakładkę). Sprawdzanie co
   6 godz. oraz po wejściu w zakładkę.
 
+**Alerty** - osobna zakładka (plus licznik na zakładce i pasek pod nagłówkiem,
+gdy coś jest aktywne) i silnik, który sprawdza stan **co minutę w tle, także
+przy zamkniętej przeglądarce**. Co obserwuje (każdą grupę da się wyłączyć):
+- **RAID** - macierz zdegradowana lub nieaktywna, początek i koniec odbudowy /
+  synchronizacji / reshape, niespójności wykryte przez scrub (RAID 4/5/6).
+- **Dyski (SMART)** - status awarii, sektory nieczytelne lub oczekujące,
+  przeniesione sektory, zużycie SSD, temperatura, nieudany test własny.
+  Sprawdzane co 30 min.
+- **Miejsce** - wolumeny powyżej progu (domyślnie 90%, krytycznie od 97%) i
+  limity udziałów (quota) bliskie wyczerpania.
+- **Usługi** - obserwowane jednostki systemd (domyślnie smbd, nmbd, nginx,
+  fail2ban, docker, smartmontools), jeśli są włączone, a nie działają.
+- **Docker** - kontenery w pętli restartów, z niezerowym kodem wyjścia lub
+  oznaczone jako niezdrowe (wyjście 0, 137 i 143 - czyli zwykłe zatrzymanie - nie
+  alarmuje).
+- **System** - wymagany restart, oczekujące aktualizacje bezpieczeństwa
+  (sprawdzane co 6 godz. i po każdej instalacji z panelu).
+
+Jak działa alert: stan musi utrzymać się przez dwa kolejne sprawdzenia (krótka
+przerwa usługi podczas aktualizacji nikogo nie budzi); nowy alert = jeden
+e-mail; nierozwiązany alert przypomina się co 24 godz. (konfigurowalne);
+ustąpienie = e-mail "wróciło do normy". Wszystko z jednego sprawdzenia idzie
+jako **jeden zbiorczy e-mail**. Alert można **wyciszyć** (zostaje widoczny, ale
+nie przypomina się; wraca, gdy sytuacja się pogorszy). Sprawdzenie, które nie
+może się wykonać (np. Docker nie odpowiada), nigdy nie jest traktowane jako
+"wszystko w porządku" - istniejące alerty zostają.
+
+E-mail przez SMTP (STARTTLS, SSL/TLS albo bez szyfrowania w zaufanej sieci
+lokalnej); **certyfikat serwera jest zawsze weryfikowany**. Lista
+**gotowych ustawień** (Gmail, INT.pl, Interia, Onet, Proton Mail, iCloud, Yahoo,
+Outlook.com, Microsoft 365) wypełnia serwer, port i szyfrowanie jednym
+kliknięciem i pokazuje podpowiedź, co trzeba wcześniej włączyć u dostawcy (np.
+hasło aplikacji w Gmailu); pola zostają edytowalne, a ręczna zmiana przełącza
+listę z powrotem na "własny serwer". Uwaga: **Outlook.com i Microsoft 365
+wymagają dziś OAuth2** (logowanie hasłem, także hasłem aplikacji, jest wyłączane),
+którego panel nie obsługuje - te wpisy są na liście z ostrzeżeniem. Hasło SMTP trafia do `/etc/nas-monitor` (tylko root) i nigdy
+nie wraca do przeglądarki; jest w kopii zapasowej konfiguracji. Gdy serwer
+SMTP nie odpowiada, wiadomości czekają w kolejce i są ponawiane co 5 minut (do
+72 godz.). Przycisk "Zapisz i wyślij testowy e-mail" sprawdza całą drogę.
+Język wiadomości (PL/EN) ustawia się osobno.
+
+**Regularne kontrole zdrowia** (ta sama zakładka):
+- **Scrub macierzy** - pełne przeczytanie i porównanie macierzy wykrywa
+  uszkodzone sektory, póki dane jeszcze da się odtworzyć. Debian 13 robi to
+  sam (timery `mdcheck_start`/`mdcheck_continue`, pierwsza niedziela miesiąca);
+  panel pokazuje, czy harmonogram działa (i włącza go jednym przyciskiem), daje
+  ręczne "Uruchom scrub"/"Zatrzymaj" dla każdej macierzy oraz pokazuje czas
+  ostatniego scrubu i liczbę niespójności.
+- **Testy SMART (smartd)** - domyślna konfiguracja tylko obserwuje dyski. Przycisk
+  "Ustaw harmonogram testów" zastępuje `/etc/smartd.conf` jedną linią:
+  krótki test codziennie ok. 2:00, długi 15. dnia miesiąca ok. 3:00 (z dala od
+  scrubu). Oryginał zostaje zachowany (`/etc/smartd.conf.nas-monitor.bak`) i
+  można go przywrócić; jeśli smartd nie wystartuje z nową konfiguracją, panel
+  sam przywraca poprzednią.
+
 **Kopia zapasowa konfiguracji** - przycisk w panelu konta pobiera jeden plik
 `.tar.gz` z całą konfiguracją, której nie ma na dyskach z danymi: stan panelu
 (konto admina, certyfikat TLS, log, układ kart), Samba (udziały i hasła SMB),
@@ -286,6 +341,9 @@ nas_monitor/
   system_update.py               - aktualizacje systemowe przez apt
   quota.py                       - limity miejsca per udział (project quota)
   docker_manage.py               - kontenery Docker przez gniazdo (lista, akcje, logi)
+  alerts.py                      - silnik alertów (wątek w tle, reguły, SMTP, historia)
+  alert_texts.py                 - treść e-maili z alertami (jedyne miejsce z tekstem w Pythonie)
+  health_schedule.py             - scrub RAID (harmonogram + ręcznie) i konfiguracja smartd
   app.py              - Flask app, wszystkie trasy
   templates/
     dashboard.html
@@ -307,7 +365,8 @@ własnym shellem) i dostęp SMB (osobne hasło przez `smbpasswd`) to dwie
 różne rzeczy, nawet dla tego samego użytkownika. Nowe konta domyślnie
 dostają `nologin` - dostęp SMB jest całkowicie niezależny od tego.
 
-**Backend nigdy nie generuje tekstu dla użytkownika** (i18n): każda
+**Backend nie generuje tekstu dla użytkownika** (i18n; jedyny wyjątek to treść
+e-maili z alertów w `alert_texts.py`, bo powstają bez otwartego panelu): każda
 mutująca funkcja zwraca `error_code`/`warning_code` + kontekst do
 interpolacji zamiast gotowego zdania - cały tekst mieszka w
 `nas_monitor/static/i18n/{pl,en}.js`. Dodanie kolejnego języka to jeden

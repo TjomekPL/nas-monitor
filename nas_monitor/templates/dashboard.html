@@ -47,6 +47,7 @@
   </header>
 
   <div id="health-alert-banner" class="health-alert" style="display:none;" role="alert"></div>
+  <div id="alerts-banner" class="health-alert alerts-banner" style="display:none;" role="alert"></div>
 
   <nav class="tabs" id="tabs" role="tablist">
     <button type="button" class="tab-btn" data-tab="summary" role="tab" data-i18n="ui.tabs.summary">Podsumowanie</button>
@@ -58,6 +59,7 @@
     <button type="button" class="tab-btn" data-tab="network" role="tab" data-i18n="ui.tabs.network">Sieć</button>
     <button type="button" class="tab-btn" data-tab="docker" role="tab" id="docker-tab-btn" style="display:none;" data-i18n="ui.tabs.docker">Docker</button>
     <button type="button" class="tab-btn" data-tab="updates" role="tab" data-i18n="ui.tabs.updates">Aktualizacje</button>
+    <button type="button" class="tab-btn" data-tab="alerts" role="tab"><span data-i18n="ui.tabs.alerts">Alerty</span><span class="tab-badge" id="alerts-tab-badge" style="display:none;"></span></button>
     <button type="button" class="tab-btn" data-tab="log" role="tab" data-i18n="ui.tabs.log">Log</button>
   </nav>
 
@@ -227,6 +229,178 @@
             <span class="update-row-status" id="updates-console-status"></span>
           </div>
           <pre id="updates-console" class="mono updates-console"></pre>
+        </div>
+      </section>
+    </div>
+
+    <div class="tab-panel" data-tab="alerts">
+      <section>
+        <div class="section-head">
+          <h2 data-i18n="ui.alerts.heading">Alerty</h2>
+          <button id="alerts-check-btn" class="link-btn" type="button" data-i18n="ui.alerts.checkNowBtn">Sprawdź teraz</button>
+        </div>
+        <p class="subtitle" data-i18n="ui.alerts.subtitle">Powiadomienia o problemach.</p>
+        <p class="field-hint" id="alerts-status-line"></p>
+        <div id="alerts-engine-banner" class="pending-change-banner" style="display:none;"></div>
+        <div id="alerts-send-banner" class="pending-change-banner" style="display:none;"></div>
+
+        <div class="card alerts-card">
+          <div class="updates-card-head">
+            <h3 data-i18n="ui.alerts.activeHeading">Aktywne alerty</h3>
+          </div>
+          <div id="alerts-active"></div>
+        </div>
+
+        <div class="card alerts-card">
+          <div class="updates-card-head">
+            <h3 data-i18n="ui.alerts.historyHeading">Historia</h3>
+            <button id="alerts-history-clear-btn" class="link-btn danger" type="button" data-i18n="ui.alerts.historyClearBtn">Wyczyść historię</button>
+          </div>
+          <div id="alerts-history"></div>
+        </div>
+
+        <div class="card alerts-card">
+          <div class="updates-card-head">
+            <h3 data-i18n="ui.alerts.settingsHeading">Ustawienia</h3>
+          </div>
+          <form id="alerts-config-form" autocomplete="off">
+            <label class="inline">
+              <input type="checkbox" id="alerts-enabled">
+              <span data-i18n="ui.alerts.enabledLabel">Alerty włączone</span>
+            </label>
+
+            <fieldset>
+              <legend data-i18n="ui.alerts.rulesLegend">Co obserwować</legend>
+              <label class="inline"><input type="checkbox" data-rule="raid"><span data-i18n="ui.alerts.ruleRaid">RAID</span></label>
+              <label class="inline"><input type="checkbox" data-rule="smart"><span data-i18n="ui.alerts.ruleSmart">SMART</span></label>
+              <label class="inline"><input type="checkbox" data-rule="space"><span data-i18n="ui.alerts.ruleSpace">Miejsce</span></label>
+              <label class="inline"><input type="checkbox" data-rule="services"><span data-i18n="ui.alerts.ruleServices">Usługi</span></label>
+              <label class="inline"><input type="checkbox" data-rule="docker"><span data-i18n="ui.alerts.ruleDocker">Docker</span></label>
+              <label class="inline"><input type="checkbox" data-rule="system"><span data-i18n="ui.alerts.ruleSystem">System</span></label>
+            </fieldset>
+
+            <fieldset>
+              <legend data-i18n="ui.alerts.thresholdsLegend">Progi</legend>
+              <div class="alerts-grid">
+                <label>
+                  <span class="label-text" data-i18n="ui.alerts.spaceWarnLabel">Miejsce (%)</span>
+                  <input type="number" id="alerts-space-warn" min="50" max="99" step="1">
+                </label>
+                <label>
+                  <span class="label-text" data-i18n="ui.alerts.tempWarnLabel">Temperatura (°C)</span>
+                  <input type="number" id="alerts-temp-warn" min="30" max="100" step="1">
+                </label>
+                <label>
+                  <span class="label-text" data-i18n="ui.alerts.repeatLabel">Przypomnienia (h)</span>
+                  <input type="number" id="alerts-repeat" min="1" max="720" step="1">
+                </label>
+              </div>
+              <label>
+                <span class="label-text" data-i18n="ui.alerts.servicesLabel">Obserwowane usługi</span>
+                <input type="text" id="alerts-services" autocomplete="off" spellcheck="false">
+                <span class="field-hint" data-i18n="ui.alerts.servicesHint"></span>
+              </label>
+            </fieldset>
+
+            <fieldset>
+              <legend data-i18n="ui.alerts.emailLegend">Powiadomienia e-mail</legend>
+              <label class="inline">
+                <input type="checkbox" id="alerts-email-enabled">
+                <span data-i18n="ui.alerts.emailEnabledLabel">Wysyłaj alerty e-mailem</span>
+              </label>
+              <label>
+                <span class="label-text" data-i18n="ui.alerts.providerLabel">Dostawca poczty</span>
+                <select id="alerts-email-provider"></select>
+                <span class="field-hint" id="alerts-provider-hint"></span>
+              </label>
+              <div class="alerts-grid">
+                <label>
+                  <span class="label-text" data-i18n="ui.alerts.hostLabel">Serwer SMTP</span>
+                  <input type="text" id="alerts-email-host" autocomplete="off" spellcheck="false"
+                         data-i18n-placeholder="ui.alerts.hostPlaceholder" placeholder="smtp.example.org">
+                </label>
+                <label>
+                  <span class="label-text" data-i18n="ui.alerts.portLabel">Port</span>
+                  <input type="number" id="alerts-email-port" min="1" max="65535" step="1">
+                </label>
+                <label>
+                  <span class="label-text" data-i18n="ui.alerts.securityLabel">Szyfrowanie</span>
+                  <select id="alerts-email-security">
+                    <option value="starttls" data-i18n="ui.alerts.securityStarttls">STARTTLS</option>
+                    <option value="ssl" data-i18n="ui.alerts.securitySsl">SSL/TLS</option>
+                    <option value="none" data-i18n="ui.alerts.securityNone">Brak</option>
+                  </select>
+                </label>
+              </div>
+              <div class="alerts-grid">
+                <label>
+                  <span class="label-text" data-i18n="ui.alerts.usernameLabel">Użytkownik</span>
+                  <input type="text" id="alerts-email-username" autocomplete="off" spellcheck="false">
+                </label>
+                <label>
+                  <span class="label-text" data-i18n="ui.alerts.passwordLabel">Hasło</span>
+                  <input type="password" id="alerts-email-password" autocomplete="new-password">
+                  <span class="field-hint" id="alerts-password-hint"></span>
+                </label>
+              </div>
+              <label class="inline" id="alerts-password-clear-row" style="display:none;">
+                <input type="checkbox" id="alerts-email-password-clear">
+                <span data-i18n="ui.alerts.passwordClearLabel">Usuń zapisane hasło</span>
+              </label>
+              <div class="alerts-grid">
+                <label>
+                  <span class="label-text" data-i18n="ui.alerts.fromLabel">Nadawca</span>
+                  <input type="text" id="alerts-email-from" autocomplete="off" spellcheck="false" inputmode="email">
+                </label>
+                <label>
+                  <span class="label-text" data-i18n="ui.alerts.toLabel">Odbiorcy</span>
+                  <input type="text" id="alerts-email-to" autocomplete="off" spellcheck="false" inputmode="email">
+                </label>
+                <label>
+                  <span class="label-text" data-i18n="ui.alerts.languageLabel">Język wiadomości</span>
+                  <select id="alerts-language">
+                    <option value="pl">Polski</option>
+                    <option value="en">English</option>
+                  </select>
+                </label>
+              </div>
+              <span class="field-hint" data-i18n="ui.alerts.emailHint"></span>
+            </fieldset>
+
+            <p class="form-error" id="alerts-config-error"></p>
+            <div class="dialog-actions">
+              <button type="button" id="alerts-test-btn" data-i18n="ui.alerts.testBtn">Zapisz i wyślij testowy e-mail</button>
+              <button type="submit" id="alerts-save-btn" class="btn-primary" data-i18n="ui.alerts.saveBtn">Zapisz ustawienia</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card alerts-card" id="health-card">
+          <div class="updates-card-head">
+            <h3 data-i18n="ui.alerts.healthHeading">Regularne kontrole zdrowia</h3>
+          </div>
+          <p class="subtitle" data-i18n="ui.alerts.healthSubtitle"></p>
+
+          <div class="health-block">
+            <h4 data-i18n="ui.alerts.scrubHeading">Scrub macierzy RAID</h4>
+            <div class="update-row">
+              <span class="update-row-status" id="health-scrub-status">&ndash;</span>
+              <button type="button" id="health-scrub-enable-btn" style="display:none;" data-i18n="ui.alerts.scrubEnableBtn">Włącz miesięczny scrub</button>
+            </div>
+            <div id="health-scrub-arrays"></div>
+          </div>
+
+          <div class="health-block">
+            <h4 data-i18n="ui.alerts.smartdHeading">Testy SMART (smartd)</h4>
+            <div class="update-row">
+              <span class="update-row-status" id="health-smartd-status">&ndash;</span>
+            </div>
+            <p class="field-hint" id="health-smartd-hint"></p>
+            <div class="updates-card-actions">
+              <button type="button" id="health-smartd-apply-btn" style="display:none;" data-i18n="ui.alerts.smartdApplyBtn">Ustaw harmonogram testów</button>
+              <button type="button" id="health-smartd-restore-btn" style="display:none;" data-i18n="ui.alerts.smartdRestoreBtn">Przywróć oryginalną konfigurację</button>
+            </div>
+          </div>
         </div>
       </section>
     </div>
