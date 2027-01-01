@@ -621,3 +621,111 @@ def delete(mount_id: str) -> dict[str, Any]:
         _rmdir_if_empty(current["mountpoint"])
     result["success"] = True
     return result
+
+
+# --------------------------------------------------------------------------
+# Browsing what a remote machine offers (SMB shares / NFS exports)
+# --------------------------------------------------------------------------
+
+DISCOVER_TIMEOUT = 20
+_SMB_MAX_PROTOCOL = {"1.0": "NT1", "2.0": "SMB2", "2.1": "SMB2", "3.0": "SMB3", "3.1.1": "SMB3"}
+_SMB_AUTH_ERRORS = ("NT_STATUS_LOGON_FAILURE", "NT_STATUS_ACCESS_DENIED", "NT_STATUS_WRONG_PASSWORD", "NT_STATUS_ACCOUNT_DISABLED",
+                    "NT_STATUS_PASSWORD_EXPIRED", "NT_STATUS_ACCOUNT_LOCKED_OUT")
+_UNREACHABLE_HINTS = ("NT_STATUS_HOST_UNREACHABLE", "NT_STATUS_CONNECTION_REFUSED", "NT_STATUS_UNSUCCESSFUL", "NT_STATUS_IO_TIMEOUT",
+                      "NT_STATUS_BAD_NETWORK_NAME", "Connection refused", "timed out", "No route to host", "Name or service not known",
+                      "Unable to connect", "RPC: Timed out", "Connection timed out", "not known", "Network is unreachable")
+
+
+def _discover_failure(result: dict[str, Any], code: int, out: str, err: str) -> dict[str, Any]:
+    text = f"{err}\n{out}"
+    if any(marker in text for marker in _SMB_AUTH_ERRORS):
+        return errors.fail(result, "remote_mounts.discover_auth_failed")
+    if code == 124 or any(hint in text for hint in _UNREACHABLE_HINTS):
+        return errors.fail(result, "remote_mounts.discover_unreachable")
+    detail = (err.strip() or out.strip() or f"exit code {code}").splitlines()[-1][:200]
+    return errors.fail(result, "remote_mounts.discover_failed", detail=detail)
+
+
+def _parse_smb_list(output: str) -> list[dict[str, str]]:
+    shares = []
+    for line in output.splitlines():
+        parts = line.split("|", 2)
+        if len(parts) >= 2 and parts[0] == "Disk":
+            name = parts[1].strip()
+            if name and not name.endswith("$"):
+                shares.append({"name": name, "comment": parts[2].strip() if len(parts) > 2 else ""})
+    return sorted(shares, key=lambda x: x["name"].lower())
+
+
+def _parse_nfs_exports(output: str) -> list[dict[str, str]]:
+    exports = []
+    for line in output.splitlines():
+        line = line.strip()
+        if not line.startswith("/"):
+            continue
+        parts = line.split(None, 1)
+        exports.append({"name": parts[0], "comment": parts[1].strip() if len(parts) > 1 else ""})
+    return sorted(exports, key=lambda x: x["name"])
+
+
+def discover(data: dict[str, Any]) -> dict[str, Any]:
+    """List the SMB shares / NFS exports a host offers, so the dialog can
+    offer them instead of making the user type paths. Credentials come from
+    the form, or - when editing and the password field is left empty - from
+    the stored ones. The password only ever travels in the environment of
+    smbclient, never in argv or the log."""
+    result: dict[str, Any] = {"success": False}
+    protocol = data.get("protocol")
+    host = data.get("host")
+    if protocol not in ("smb", "nfs"):
+        return _bad(result, "protocol")
+    if not isinstance(host, str) or not _HOST_RE.match(host.strip()):
+        return _bad(result, "host")
+    host = host.strip()
+
+    if protocol == "nfs":
+        binary = system_tools.find_binary("showmount")
+        if not binary:
+            return errors.tool_missing(result, "showmount")
+        code, out, err = system_tools.run([binary, "-e", "--no-headers", host], timeout=DISCOVER_TIMEOUT)
+        if code != 0:
+            return _discover_failure(result, code, out, err)
+        result.update(success=True, shares=_parse_nfs_exports(out))
+        return result
+
+    binary = system_tools.find_binary("smbclient")
+    if not binary:
+        return errors.tool_missing(result, "smbclient")
+    user = data.get("smb_user") or ""
+    if not isinstance(user, str) or len(user) > 128 or not user.isprintable() or "," in user:
+        return _bad(result, "smb_user")
+    user = user.strip()
+    domain = data.get("smb_domain") or ""
+    if not isinstance(domain, str) or len(domain) > 128 or not domain.isprintable() or "," in domain:
+        return _bad(result, "smb_domain")
+    domain = domain.strip()
+    version = data.get("smb_version") or "auto"
+    if version not in SMB_VERSIONS:
+        return _bad(result, "smb_version")
+    password = data.get("password") if isinstance(data.get("password"), str) else ""
+    mount_id = data.get("mount_id")
+    if not password and isinstance(mount_id, str) and _ID_RE.match(mount_id):
+        password = _read_creds_password(mount_id) or ""
+    if not _password_ok(password):
+        return _bad(result, "password")
+
+    cmd = [binary, "-L", f"//{host}", "-g", "--timeout=15"]
+    if version in _SMB_MAX_PROTOCOL:
+        cmd += ["-m", _SMB_MAX_PROTOCOL[version]]
+    env: dict[str, str] = {}
+    if user:
+        cmd += ["-U", f"{domain}\\{user}" if domain else user]
+        env["PASSWD"] = password
+    else:
+        cmd.append("-N")
+    code, out, err = system_tools.run(cmd, timeout=DISCOVER_TIMEOUT, extra_env=env or None)
+    shares = _parse_smb_list(out)
+    if code != 0 and not shares:
+        return _discover_failure(result, code, out, err)
+    result.update(success=True, shares=shares)
+    return result

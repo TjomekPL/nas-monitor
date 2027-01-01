@@ -1054,6 +1054,16 @@ def api_remote_mounts_create():
     return _remote_mounts_respond(result, "create", {"name": str(data.get("name", ""))[:40]})
 
 
+@app.route("/api/remote-mounts/discover", methods=["POST"])
+def api_remote_mounts_discover():
+    """Read-only lookup of the shares/exports on a host (no log entry, the
+    request body can carry a password)."""
+    result = remote_mounts.discover(_json_body())
+    if not result["success"]:
+        return _fail_json(result)
+    return jsonify(result)
+
+
 @app.route("/api/remote-mounts/<mount_id>", methods=["PUT"])
 def api_remote_mounts_update(mount_id):
     current = remote_mounts.get_mount(mount_id)

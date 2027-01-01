@@ -452,3 +452,110 @@ def test_backup_restore_does_not_copy_the_managed_block_line_by_line(box, tmp_pa
     config_backup._restore_fstab(backup_text, False, steps.append, print)
     assert not any("nfsremote" in s for s in steps)
     assert any("/srv/data" in s for s in steps)  # ordinary /srv mounts are still offered
+
+
+# --------------------------------------------------------------------------
+# browsing shares / exports (discover)
+# --------------------------------------------------------------------------
+
+SMB_LISTING = "Disk|media|Filmy i muzyka\nDisk|Backup|\nDisk|hidden$|admin\nIPC|IPC$|IPC Service\nPrinter|lp|drukarka\n"
+
+
+@pytest.fixture
+def net(monkeypatch, tmp_path):
+    from nas_monitor import state_store
+    monkeypatch.setattr(state_store, "STATE_DIR", str(tmp_path))
+    calls = []
+    reply = {"value": (0, "", "")}
+
+    def run(cmd, timeout=8, input_text=None, extra_env=None):
+        calls.append({"cmd": cmd, "env": extra_env})
+        return reply["value"]
+    monkeypatch.setattr(rm.system_tools, "run", run)
+    monkeypatch.setattr(rm.system_tools, "find_binary", lambda n: "/usr/bin/" + n)
+    return calls, reply
+
+
+def test_discover_smb_lists_only_real_disk_shares(net):
+    calls, reply = net
+    reply["value"] = (0, SMB_LISTING, "")
+    res = rm.discover({"protocol": "smb", "host": "storage1", "smb_user": "jan", "password": "sekret"})
+    assert res["success"] and [s["name"] for s in res["shares"]] == ["Backup", "media"]
+    assert res["shares"][1]["comment"] == "Filmy i muzyka"
+    cmd = calls[0]["cmd"]
+    assert cmd[:3] == ["/usr/bin/smbclient", "-L", "//storage1"] and "-g" in cmd and "jan" in cmd
+    assert "sekret" not in " ".join(cmd) and calls[0]["env"] == {"PASSWD": "sekret"}
+
+
+def test_discover_smb_guest_domain_and_version(net):
+    calls, reply = net
+    reply["value"] = (0, SMB_LISTING, "")
+    rm.discover({"protocol": "smb", "host": "storage1"})
+    assert "-N" in calls[0]["cmd"] and calls[0]["env"] is None and "-U" not in calls[0]["cmd"]
+    rm.discover({"protocol": "smb", "host": "storage1", "smb_user": "jan", "smb_domain": "WORK", "smb_version": "2.1", "password": "x"})
+    cmd = calls[1]["cmd"]
+    assert cmd[cmd.index("-U") + 1] == "WORK\\jan" and cmd[cmd.index("-m") + 1] == "SMB2"
+
+
+def test_discover_uses_stored_password_when_field_is_empty(net, tmp_path):
+    calls, reply = net
+    reply["value"] = (0, SMB_LISTING, "")
+    rm._write_creds("aabbccddeeff", "jan", "stored-pass", "")
+    rm.discover({"protocol": "smb", "host": "storage1", "smb_user": "jan", "mount_id": "aabbccddeeff"})
+    assert calls[0]["env"] == {"PASSWD": "stored-pass"}
+    rm.discover({"protocol": "smb", "host": "storage1", "smb_user": "jan", "mount_id": "aabbccddeeff", "password": "typed"})
+    assert calls[1]["env"] == {"PASSWD": "typed"}
+
+
+@pytest.mark.parametrize("err,code", [
+    ("session setup failed: NT_STATUS_LOGON_FAILURE", "remote_mounts.discover_auth_failed"),
+    ("Connection to storage1 failed (Error NT_STATUS_HOST_UNREACHABLE)", "remote_mounts.discover_unreachable"),
+    ("Connection to storage1 failed (Error NT_STATUS_CONNECTION_REFUSED)", "remote_mounts.discover_unreachable"),
+    ("something odd happened", "remote_mounts.discover_failed"),
+])
+def test_discover_smb_errors(net, err, code):
+    _, reply = net
+    reply["value"] = (1, "", err)
+    res = rm.discover({"protocol": "smb", "host": "storage1", "smb_user": "jan", "password": "x"})
+    assert not res["success"] and res["error_code"] == code
+
+
+def test_discover_timeout_is_unreachable(net):
+    _, reply = net
+    reply["value"] = (124, "", "smbclient: timed out after 20s")
+    assert rm.discover({"protocol": "smb", "host": "storage1"})["error_code"] == "remote_mounts.discover_unreachable"
+
+
+def test_discover_nfs_exports(net):
+    calls, reply = net
+    reply["value"] = (0, "/srv/media  192.168.0.0/24\n/srv/backup *\n\n", "")
+    res = rm.discover({"protocol": "nfs", "host": "storage1"})
+    assert res["success"] and res["shares"] == [{"name": "/srv/backup", "comment": "*"}, {"name": "/srv/media", "comment": "192.168.0.0/24"}]
+    assert calls[0]["cmd"] == ["/usr/bin/showmount", "-e", "--no-headers", "storage1"]
+    reply["value"] = (1, "", "clnt_create: RPC: Program not registered")
+    assert rm.discover({"protocol": "nfs", "host": "storage1"})["error_code"] == "remote_mounts.discover_failed"
+
+
+def test_discover_validation_and_missing_tools(net, monkeypatch):
+    assert rm.discover({"protocol": "sshfs", "host": "h"})["error_code"] == "remote_mounts.invalid_value"
+    assert rm.discover({"protocol": "smb", "host": "bad host; rm"})["error_code"] == "remote_mounts.invalid_value"
+    assert rm.discover({"protocol": "smb", "host": "-oProxy"})["error_code"] == "remote_mounts.invalid_value"
+    assert rm.discover({"protocol": "smb", "host": "h", "smb_version": "9"})["error_code"] == "remote_mounts.invalid_value"
+    assert rm.discover({"protocol": "smb", "host": "h", "smb_user": "a", "password": "x\ny"})["error_code"] == "remote_mounts.invalid_value"
+    monkeypatch.setattr(rm.system_tools, "find_binary", lambda n: None)
+    assert rm.discover({"protocol": "smb", "host": "h"})["error_code"] == "system.tool_missing"
+    assert rm.discover({"protocol": "nfs", "host": "h"})["error_code"] == "system.tool_missing"
+
+
+def test_discover_endpoint_never_logs_and_hides_password(net, monkeypatch):
+    from nas_monitor import app as A
+    _, reply = net
+    reply["value"] = (0, SMB_LISTING, "")
+    logged = []
+    monkeypatch.setattr(A.oplog, "log_event", lambda *a, **k: logged.append((a, k)))
+    client = A.app.test_client()
+    res = client.post("/api/remote-mounts/discover", json={"protocol": "smb", "host": "storage1", "smb_user": "jan", "password": "sekret"})
+    assert res.status_code == 200 and "sekret" not in res.get_data(as_text=True) and not logged
+    reply["value"] = (1, "", "NT_STATUS_LOGON_FAILURE")
+    res = client.post("/api/remote-mounts/discover", json={"protocol": "smb", "host": "storage1", "smb_user": "jan", "password": "sekret"})
+    assert res.status_code == 400 and res.get_json()["error_code"] == "remote_mounts.discover_auth_failed"

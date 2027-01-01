@@ -6286,6 +6286,7 @@ function updateRemoteProtocolFields() {
   const labelKey = { smb: "ui.remote.pathLabelSmb", nfs: "ui.remote.pathLabelNfs", sshfs: "ui.remote.pathLabelSsh" }[protocol];
   remoteEl("path-label").textContent = t(labelKey);
   remoteEl("path").placeholder = { smb: "backup", nfs: "/export/backup", sshfs: "/home/user/backup" }[protocol];
+  updateRemoteBrowseVisibility();
 }
 
 function openRemoteDialog(m) {
@@ -6312,6 +6313,7 @@ function openRemoteDialog(m) {
   remoteEl("ssh-port").value = m && m.ssh_port ? m.ssh_port : 22;
   remoteEl("ssh-key-user").value = m && m.ssh_key_user ? m.ssh_key_user : "nas-sync";
   updateRemoteProtocolFields();
+  resetRemoteBrowse();
   remoteDialog.showModal();
 }
 
@@ -6340,7 +6342,90 @@ function readRemoteForm() {
   return body;
 }
 
-remoteEl("protocol").addEventListener("change", updateRemoteProtocolFields);
+remoteEl("protocol").addEventListener("change", () => { updateRemoteProtocolFields(); resetRemoteBrowse(); });
+remoteEl("host").addEventListener("input", resetRemoteBrowse);
+
+function resetRemoteBrowse() {
+  remoteEl("share-row").style.display = "none";
+  remoteEl("share-select").innerHTML = "";
+  remoteEl("browse-status").textContent = "";
+  remoteEl("browse-status").classList.remove("error");
+}
+
+function updateRemoteBrowseVisibility() {
+  const protocol = remoteEl("protocol").value;
+  document.getElementById("remote-browse-block").style.display = protocol === "sshfs" ? "none" : "";
+  remoteEl("share-label").textContent = t(protocol === "nfs" ? "ui.remote.exportPick" : "ui.remote.sharePick");
+}
+
+remoteEl("browse-btn").addEventListener("click", async () => {
+  resetRemoteBrowse();
+  const status = remoteEl("browse-status");
+  const protocol = remoteEl("protocol").value;
+  const host = remoteEl("host").value.trim();
+  if (!host) {
+    status.classList.add("error");
+    status.textContent = t("ui.remote.browseNeedHost");
+    remoteEl("host").focus();
+    return;
+  }
+  const body = { protocol, host };
+  if (protocol === "smb") {
+    body.smb_user = remoteEl("smb-user").value;
+    body.smb_domain = remoteEl("smb-domain").value;
+    body.smb_version = remoteEl("smb-version").value;
+    body.password = remoteEl("smb-password").value;
+    if (remoteEditingId) body.mount_id = remoteEditingId;
+  }
+  const btn = remoteEl("browse-btn");
+  btn.disabled = true;
+  status.textContent = t("ui.remote.browseLoading");
+  try {
+    const { res, data, ok } = await remoteApi("POST", "/api/remote-mounts/discover", body);
+    if (!ok) {
+      status.classList.add("error");
+      status.textContent = apiErrorMessage(data, res);
+      return;
+    }
+    if (!data.shares.length) {
+      status.textContent = t("ui.remote.browseNone");
+      return;
+    }
+    const select = remoteEl("share-select");
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = t("ui.remote.browseChoose", { count: data.shares.length });
+    select.appendChild(placeholder);
+    for (const share of data.shares) {
+      const opt = document.createElement("option");
+      opt.value = share.name;
+      opt.textContent = share.comment ? `${share.name} - ${share.comment}` : share.name;
+      select.appendChild(opt);
+    }
+    const current = remoteEl("path").value.split("/")[0];
+    if (protocol === "smb" && data.shares.some((x) => x.name === current)) select.value = current;
+    if (protocol === "nfs" && data.shares.some((x) => x.name === remoteEl("path").value)) select.value = remoteEl("path").value;
+    status.textContent = "";
+    remoteEl("share-row").style.display = "";
+  } catch (err) {
+    status.classList.add("error");
+    status.textContent = t("msg.connectionErrorDetail", { detail: err.message });
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+remoteEl("share-select").addEventListener("change", () => {
+  const value = remoteEl("share-select").value;
+  if (!value) return;
+  remoteEl("path").value = value;
+  if (!remoteEl("name").value.trim()) {
+    const base = value.replace(/^\/+/, "").split("/").pop();
+    const host = remoteEl("host").value.trim().split(".")[0];
+    remoteEl("name").value = `${host}-${base}`.slice(0, 40);
+    remoteEl("name").dispatchEvent(new Event("input"));
+  }
+});
 remoteEl("mountpoint").addEventListener("input", () => { remoteMountpointTouched = true; });
 remoteEl("name").addEventListener("input", () => {
   if (remoteMountpointTouched) return;

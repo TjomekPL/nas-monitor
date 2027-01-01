@@ -234,6 +234,12 @@ zmiana hasła), ręczne montowanie/odmontowanie i usuwanie. Obsługiwane: **SMB/
 (użytkownik + hasło albo gość, domena, wersja SMB), **NFS**, **SSHFS** (klucz
 konta z zakładki Certyfikaty, bez haseł).
 
+- **Przeglądanie zamiast wpisywania ścieżek.** W oknie dodawania podajesz
+  protokół, adres serwera i (dla SMB) login z hasłem, a przycisk **Przeglądaj
+  udziały** pobiera listę udziałów SMB (`smbclient -L`) albo eksportów NFS
+  (`showmount -e`). Wybrany element wypełnia pole ścieżki (można je potem
+  dopisać, np. `udzial/podkatalog`). Hasło nie trafia do argumentów polecenia
+  ani do logu. Przy SSHFS ścieżkę wpisuje się ręcznie.
 - **Start systemu nie zależy od zdalnej maszyny.** Każdy wpis dostaje
   `nofail`, `_netdev` i `x-systemd.mount-timeout=15`. Bez zaznaczenia „Montuj przy
   starcie” wpis ma `noauto` (montujesz przyciskiem). NFS jest montowany jako

@@ -279,7 +279,8 @@ h1 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -0.01em; }
   padding: 0 max(24px, calc((100% - 1080px) / 2));
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  overflow-x: auto;
+  /* 11+ tabs: wrap on wide screens instead of showing a scrollbar */
+  flex-wrap: wrap;
 }
 
 /* His explicit ask: a disk/array problem should be visible right after
@@ -301,7 +302,7 @@ h1 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -0.01em; }
   background: none;
   border: none;
   border-bottom: 2px solid transparent;
-  padding: 12px 14px;
+  padding: 12px 12px;
   font-size: 13.5px;
   font-weight: 600;
   color: var(--text-muted);
@@ -1433,7 +1434,8 @@ select:focus-visible,
     background-position: left top;
   }
   main { padding: 8px 16px 76px; }
-  .tabs { padding: 0 8px; }
+  .tabs { padding: 0 8px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
   .groups-checklist, #share-users-checklist { max-height: 120px; }
   .log-toolbar { flex-direction: column; align-items: stretch; }
   .log-time { display: none; }
@@ -1773,3 +1775,7 @@ span.docker-port { color: var(--text-muted); }
   background: var(--bg-input, var(--surface, transparent)); color: inherit;
   border: 1px solid var(--border, rgba(127,127,127,.4)); border-radius: 6px;
 }
+
+#remote-browse-block { margin: 4px 0 12px; }
+#remote-browse-block .field-hint.error { color: var(--crit, #e5534b); }
+#remote-dialog hr { margin: 10px 0; }

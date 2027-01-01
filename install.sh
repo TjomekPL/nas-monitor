@@ -52,14 +52,14 @@ same_file() {  # nowy_plik istniejacy_plik
 }
 SKIPPED=()
 
-APT_PACKAGES="smartmontools mdadm samba sshpass openssh-client python3-venv acl git parted xfsprogs btrfs-progs exfatprogs quota avahi-daemon nginx fail2ban openssl cifs-utils nfs-common sshfs"
+APT_PACKAGES="smartmontools mdadm samba sshpass openssh-client python3-venv acl git parted xfsprogs btrfs-progs exfatprogs quota avahi-daemon nginx fail2ban openssl cifs-utils nfs-common sshfs smbclient"
 APT_FINGERPRINT=$(printf '%s' "$APT_PACKAGES" | fingerprint)
 # shellcheck disable=SC2086
 if stamp_matches apt "$APT_FINGERPRINT" && packages_installed $APT_PACKAGES; then
   echo "==> Pakiety systemowe bez zmian - pomijam apt."
   SKIPPED+=("apt")
 else
-  echo "==> Instalowanie pakietów systemowych (smartmontools, mdadm, samba, sshpass, python3-venv, git, parted, xfsprogs, btrfs-progs, exfatprogs, avahi, nginx, fail2ban, cifs-utils, nfs-common, sshfs)..."
+  echo "==> Instalowanie pakietów systemowych (smartmontools, mdadm, samba, sshpass, python3-venv, git, parted, xfsprogs, btrfs-progs, exfatprogs, avahi, nginx, fail2ban, cifs-utils, nfs-common, sshfs, smbclient)..."
   apt-get update -qq
   apt-get install -y $APT_PACKAGES
   stamp_write apt "$APT_FINGERPRINT"
