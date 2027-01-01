@@ -1747,3 +1747,6 @@ span.docker-port { color: var(--text-muted); }
 }
 .health-block button:not(.link-btn):hover { border-color: var(--accent); }
 .health-block .update-row button { margin-left: auto; }
+
+.glances-card { margin-top: 22px; }
+.glances-card .form-error:empty { display: none; }
