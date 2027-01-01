@@ -31,6 +31,7 @@ def env(tmp_path, monkeypatch):
     os.makedirs(state_store.STATE_DIR, exist_ok=True)
     monkeypatch.setattr(task_runner, "LOCK_DIR", str(tmp_path))
     monkeypatch.setattr(scheduler, "UNIT_DIR", str(tmp_path / "units"))
+    monkeypatch.setattr(scheduler, "LIVE_DIR", str(tmp_path))
     monkeypatch.setattr(scheduler.system_tools, "run", lambda *a, **k: (0, "", ""))
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "a.txt").write_text("hello")
@@ -239,6 +240,8 @@ class Remote:
         monkeypatch.setattr(remote_power, "ssh_shutdown", self.ssh_shutdown)
         monkeypatch.setattr(remote_mounts, "mount", self.mount)
         monkeypatch.setattr(remote_mounts, "unmount", self.unmount)
+        monkeypatch.setattr(remote_mounts, "temp_mount", lambda m: self.mount(m["id"]))
+        monkeypatch.setattr(remote_mounts, "temp_unmount", lambda m: self.unmount(m["id"]))
         monkeypatch.setattr(remote_mounts, "is_mounted", lambda m: self.mounted)
         monkeypatch.setattr(remote_mounts, "_ssh_key_path", lambda u: "/k" if key else None)
         monkeypatch.setattr(task_runner, "do_rsync", self.rsync)
@@ -564,3 +567,132 @@ def test_a_one_off_task_run_early_by_hand_stays_armed(env):
                    "schedule": {"type": "once", "date": t.strftime("%Y-%m-%d"), "hour": t.hour, "minute": t.minute}})
     task_runner.run_task(task_id)
     assert scheduler.get_task(task_id)["enabled"] is True
+
+
+# --------------------------------------------------------------------------
+# a remote location mounted only for the run
+# --------------------------------------------------------------------------
+
+ENDPOINT_CFG = {"side": "source", "mac": "aa:bb:cc:dd:ee:ff", "boot_timeout": 120, "shutdown": True, "ssh_user": "root", "ssh_port": 22,
+                "ssh_key_user": "nas-sync",
+                "endpoint": {"protocol": "smb", "host": "storage1", "remote_path": "backup", "smb_user": "jan", "smb_domain": "", "smb_version": "auto"}}
+
+
+def endpoint_task(env, **over):
+    remote = {**ENDPOINT_CFG, **over.pop("remote", {})}
+    return add({"name": "ep", "kind": "rsync", "source": "/dane", "dest": str(env / "dst"), "delete": False, "excludes": [],
+                "remote": remote, **over})
+
+
+def test_endpoint_full_cycle_uses_the_temporary_mount_point(env, monkeypatch):
+    r = Remote(monkeypatch, up=False, ready_after=2)
+    monkeypatch.setattr(remote_mounts, "RUN_MOUNT_DIR", str(env / "run"))
+    seen = {}
+    monkeypatch.setattr(task_runner, "do_rsync", lambda task, log, deadline: seen.update(task) or r.events.append("rsync"))
+    task_id = endpoint_task(env)
+    assert run_remote(task_id) == 0
+    assert r.events == ["wol:aa:bb:cc:dd:ee:ff", "mount", "rsync", "unmount", "shutdown:root@storage1:22:/k"]
+    assert seen["source"] == f"{env}/run/task-{task_id}/dane" and seen["dest"] == str(env / "dst") and seen["_dest_protocol"] is None
+
+
+def test_endpoint_on_the_destination_side_and_smb_flags(env, monkeypatch):
+    calls = fake_rsync_binary(env, monkeypatch)
+    monkeypatch.setattr(remote_mounts, "RUN_MOUNT_DIR", str(env / "run"))
+    real_do_rsync = task_runner.do_rsync
+    Remote(monkeypatch, up=True)
+    monkeypatch.setattr(task_runner, "do_rsync", real_do_rsync)
+    task_id = add({"name": "ep2", "kind": "rsync", "source": str(env / "src"), "dest": "/kopie", "delete": False, "excludes": [],
+                   "remote": {**ENDPOINT_CFG, "side": "dest", "shutdown": False}})
+    monkeypatch.setattr(remote_mounts, "temp_mount", lambda m: (os.makedirs(m["mountpoint"] + "/kopie", exist_ok=True), {"success": True})[1])
+    # the real rsync runner compares against time.monotonic(): use the real clock here, only sleeping is faked
+    code = task_runner.run_task(task_id, sleep=lambda seconds: None)
+    assert code == 0, last_run(task_id)
+    args = calls.read_text()
+    assert "--no-perms" in args and f"-- {env}/src/ {env}/run/task-{task_id}/kopie/" in args
+
+
+def test_endpoint_without_a_mac_needs_the_server_to_be_up(env, monkeypatch):
+    r = Remote(monkeypatch, up=False, ready_after=1)
+    monkeypatch.setattr(remote_mounts, "RUN_MOUNT_DIR", str(env / "run"))
+    task_id = endpoint_task(env, remote={"mac": "", "shutdown": False})
+    assert run_remote(task_id) == 1
+    run = last_run(task_id)
+    assert run["reason"] == "host_down" and "start it by hand" in run["output"] and r.events == []
+    r2 = Remote(monkeypatch, up=True)
+    assert run_remote(task_id) == 0 and r2.events == ["mount", "rsync", "unmount"]
+
+
+def test_endpoint_mount_failure(env, monkeypatch):
+    r = Remote(monkeypatch, up=True, mount_ok=False)
+    monkeypatch.setattr(remote_mounts, "RUN_MOUNT_DIR", str(env / "run"))
+    task_id = endpoint_task(env)
+    assert run_remote(task_id) == 1 and last_run(task_id)["reason"] == "mount_failed" and "rsync" not in r.events
+
+
+# --------------------------------------------------------------------------
+# live view
+# --------------------------------------------------------------------------
+
+
+def test_a_run_writes_a_live_file_that_keeps_the_whole_output(env):
+    task_id = add({"name": "c", "kind": "command", "command": "echo one; echo two"})
+    task_runner.run_task(task_id)
+    text = open(scheduler.live_path(task_id)).read()
+    assert "task started" in text and "one\ntwo" in text and "command exited" not in text
+    assert stat.S_IMODE(os.stat(scheduler.live_path(task_id)).st_mode) == 0o600
+
+
+def test_a_new_run_starts_a_fresh_live_file(env):
+    task_id = add({"name": "c", "kind": "command", "command": "echo run-$RANDOM"})
+    task_runner.run_task(task_id)
+    first = open(scheduler.live_path(task_id)).read()
+    task_runner.run_task(task_id)
+    second = open(scheduler.live_path(task_id)).read()
+    assert second.count("task started") == 1 and first != second
+
+
+def test_a_skipped_start_does_not_wipe_the_running_tasks_live_file(env):
+    task_id = add({"name": "c", "kind": "command", "command": "true"})
+    open(scheduler.live_path(task_id), "w").write("output of the run that is going\n")
+    fd = os.open(os.path.join(str(env), f"nas-monitor-task-{task_id}.lock"), os.O_RDWR | os.O_CREAT)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        task_runner.run_task(task_id)
+    finally:
+        os.close(fd)
+    assert open(scheduler.live_path(task_id)).read() == "output of the run that is going\n"
+
+
+def test_rsync_progress_goes_to_the_live_file_only_and_is_throttled(env, monkeypatch):
+    log = task_runner.Log()
+    log.open_live(str(env / "live.log"))
+    clock = {"t": 100.0}
+    monkeypatch.setattr(task_runner.time, "monotonic", lambda: clock["t"])
+    log.raw("sending incremental file list")
+    for i in range(5):
+        log.raw(f"    {i}.00M  {i}%   10.00MB/s    0:00:0{i} (xfr#1, to-chk=9/10)")
+        clock["t"] += 0.5
+    clock["t"] += 5
+    log.raw("  500.00M  50%   10.00MB/s    0:00:50 (xfr#2, to-chk=5/10)")
+    live = open(env / "live.log").read().splitlines()
+    assert live[0].endswith("sending incremental file list")
+    assert sum("MB/s" in line for line in live) == 3     # 0s, 2.5s and 7.5s marks: at most one per interval
+    assert list(log.lines) == ["sending incremental file list"]          # the history never gets progress lines
+
+
+def test_live_file_is_trimmed_when_it_gets_too_big(env, monkeypatch):
+    monkeypatch.setattr(task_runner, "LIVE_MAX_BYTES", 2000)
+    monkeypatch.setattr(task_runner, "LIVE_KEEP_BYTES", 500)
+    log = task_runner.Log()
+    log.open_live(str(env / "live.log"))
+    for i in range(200):
+        log.raw(f"line number {i:04d} with some padding text")
+    size = os.path.getsize(env / "live.log")
+    text = open(env / "live.log").read()
+    assert size <= 2000 + 100 and text.startswith("[...]") and "line number 0199" in text and "line number 0000" not in text
+
+
+def test_rsync_command_asks_for_names_and_progress(env, monkeypatch):
+    calls = fake_rsync_binary(env, monkeypatch)
+    task_runner.run_task(rsync_task(env))
+    assert "--info=name1,progress2" in calls.read_text()

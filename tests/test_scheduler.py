@@ -41,6 +41,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(state_store, "STATE_DIR", str(tmp_path / "state"))
     os.makedirs(state_store.STATE_DIR, exist_ok=True)
     monkeypatch.setattr(scheduler, "UNIT_DIR", str(tmp_path / "units"))
+    monkeypatch.setattr(scheduler, "LIVE_DIR", str(tmp_path))
     ctl = Systemctl()
     monkeypatch.setattr(scheduler.system_tools, "run", ctl.run)
     ctl.tmp = tmp_path
@@ -479,3 +480,130 @@ def test_failure_of_a_spent_once_task_still_alerts(env):
     other = [t for t in scheduler._load() if t["name"] == "zwykle"][0]["id"]
     state_store.save(scheduler.run_file(other), {"runs": [{"status": "failed", "reason": "x", "output": ""}]})
     assert [f["name"] for f in scheduler.failed_tasks()] == ["jednorazowe"]
+
+
+# --------------------------------------------------------------------------
+# a remote location that is only mounted for the run ("endpoint" mode)
+# --------------------------------------------------------------------------
+
+ENDPOINT = {"protocol": "smb", "host": "storage1", "remote_path": "backup", "smb_user": "jan", "smb_domain": "", "smb_version": "auto",
+            "password": "s3cret"}
+ENDPOINT_TASK = {"name": "From the box", "kind": "rsync", "source": "/dane", "dest": "/srv/local/dane", "delete": False, "excludes": [],
+                 "schedule": {"type": "daily", "hour": 3, "minute": 0},
+                 "remote": {"side": "source", "endpoint": ENDPOINT, "mac": "AA:BB:CC:DD:EE:FF", "boot_timeout": 120, "shutdown": True,
+                            "ssh_user": "root", "ssh_port": 22, "ssh_key_user": "nas-sync"}}
+
+
+def test_endpoint_task_is_saved_without_its_password(env):
+    task_id = make(env, ENDPOINT_TASK)
+    raw = open(os.path.join(state_store.STATE_DIR, scheduler.CONFIG_FILE)).read()
+    assert "s3cret" not in raw
+    rec = scheduler.get_task(task_id)
+    assert rec["source"] == "/dane" and rec["dest"] == "/srv/local/dane" and rec["remote"]["side"] == "source"
+    assert rec["remote"]["mac"] == "aa:bb:cc:dd:ee:ff" and "password" not in rec["remote"]["endpoint"]
+    creds = open(remote_mounts._creds_path(f"task-{task_id}")).read()
+    assert "password=s3cret" in creds and "username=jan" in creds
+    assert oct(os.stat(remote_mounts._creds_path(f"task-{task_id}")).st_mode & 0o777) == "0o600"
+    pub = [t for t in scheduler.list_tasks()["tasks"] if t["id"] == task_id][0]
+    assert pub["remote"]["endpoint"]["password_set"] is True and "s3cret" not in str(pub)
+
+
+def test_endpoint_password_is_kept_replaced_or_cleared_on_edit(env):
+    task_id = make(env, ENDPOINT_TASK)
+    key = remote_mounts._creds_path(f"task-{task_id}")
+    no_pw = {**ENDPOINT_TASK["remote"], "endpoint": {k: v for k, v in ENDPOINT.items() if k != "password"}}
+    assert scheduler.update(task_id, {"remote": no_pw})["success"]
+    assert "password=s3cret" in open(key).read()
+    assert scheduler.update(task_id, {"remote": {**no_pw, "endpoint": {**no_pw["endpoint"], "password": "new"}}})["success"]
+    assert "password=new" in open(key).read()
+    assert scheduler.update(task_id, {"remote": {**no_pw, "endpoint": {**no_pw["endpoint"], "clear_password": True}}})["success"]
+    assert "password=\n" in open(key).read()
+    guest = {**no_pw, "endpoint": {**no_pw["endpoint"], "smb_user": ""}}
+    assert scheduler.update(task_id, {"remote": guest})["success"]
+    assert not os.path.exists(key)
+
+
+def test_deleting_the_task_removes_its_credentials(env):
+    task_id = make(env, ENDPOINT_TASK)
+    key = remote_mounts._creds_path(f"task-{task_id}")
+    assert os.path.exists(key)
+    assert scheduler.delete(task_id)["success"] and not os.path.exists(key)
+
+
+def test_endpoint_needs_one_local_side(env):
+    # the remote side holds a folder inside the share, the other side must be a real local path
+    for bad in ({"dest": "relative/path"}, {"dest": "/etc/x"}, {"dest": "/"}):
+        res = scheduler.create({**ENDPOINT_TASK, **bad})
+        assert not res["success"], bad
+    assert not scheduler.create({**ENDPOINT_TASK, "source": "/../x"})["success"]
+    ok = scheduler.create({**ENDPOINT_TASK, "source": "", "name": "share root"})
+    assert ok["success"] and scheduler.get_task(ok["id"])["source"] == ""
+
+
+def test_endpoint_dest_side_and_protected_local_source(env):
+    dest_side = {**ENDPOINT_TASK, "name": "to the box", "source": "/srv/local/dane", "dest": "/kopie",
+                 "remote": {**ENDPOINT_TASK["remote"], "side": "dest"}}
+    assert scheduler.create(dest_side)["success"]
+    assert not scheduler.create({**dest_side, "name": "x", "source": "/"})["success"]
+
+
+@pytest.mark.parametrize("patch", [
+    {"side": "both"}, {"endpoint": {**ENDPOINT, "protocol": "ftp"}}, {"endpoint": {**ENDPOINT, "host": "bad host"}},
+    {"endpoint": {**ENDPOINT, "remote_path": "../x"}}, {"endpoint": {**ENDPOINT, "password": "a\nb"}}, {"mac": "zz"},
+])
+def test_endpoint_validation(env, patch):
+    res = scheduler.create({**ENDPOINT_TASK, "remote": {**ENDPOINT_TASK["remote"], **patch}})
+    assert not res["success"] and res["error_code"] == "tasks.invalid_value" or res.get("error_code", "").startswith("remote_mounts.")
+
+
+def test_mac_is_optional_and_means_no_wake_and_no_shutdown(env):
+    task_id = make(env, {**ENDPOINT_TASK, "remote": {**ENDPOINT_TASK["remote"], "mac": ""}})
+    remote = scheduler.get_task(task_id)["remote"]
+    assert remote["mac"] == "" and remote["shutdown"] is False and "ssh_user" not in remote
+
+
+def test_nfs_and_sshfs_endpoints(env):
+    nfs = {**ENDPOINT_TASK, "name": "nfs", "remote": {**ENDPOINT_TASK["remote"], "endpoint": {"protocol": "nfs", "host": "h1", "remote_path": "/srv/x"}}}
+    assert scheduler.create(nfs)["success"]
+    ssh = {**ENDPOINT_TASK, "name": "ssh", "remote": {**ENDPOINT_TASK["remote"], "endpoint": {
+        "protocol": "sshfs", "host": "h2", "remote_path": "/home/u", "ssh_user": "u", "ssh_port": 2222}}}
+    r = scheduler.create(ssh)
+    assert r["success"] and scheduler.get_task(r["id"])["remote"]["endpoint"]["ssh_port"] == 2222
+
+
+# --------------------------------------------------------------------------
+# live output
+# --------------------------------------------------------------------------
+
+
+def test_live_output_reads_from_an_offset(env):
+    task_id = make(env, COMMAND)
+    with open(scheduler.live_path(task_id), "w") as fh:
+        fh.write("first\nsecond\n")
+    a = scheduler.live_output(task_id, 0)
+    assert a["success"] and a["text"] == "first\nsecond\n" and a["offset"] == 13 and a["reset"] is False and a["running"] is False
+    with open(scheduler.live_path(task_id), "a") as fh:
+        fh.write("third\n")
+    b = scheduler.live_output(task_id, a["offset"])
+    assert b["text"] == "third\n" and b["offset"] == 19
+    c = scheduler.live_output(task_id, 999)          # file was replaced by a shorter one
+    assert c["reset"] is True and c["text"].startswith("first")
+    assert scheduler.live_output(task_id, "junk")["text"].startswith("first")
+
+
+def test_live_output_without_a_file_and_unknown_task(env):
+    task_id = make(env, COMMAND)
+    res = scheduler.live_output(task_id, 0)
+    assert res["success"] and res["text"] == "" and res["offset"] == 0
+    assert scheduler.live_output("ffffffffffff")["error_code"] == "tasks.not_found"
+
+
+def test_live_endpoint(env):
+    from nas_monitor import app as A
+    task_id = make(env, COMMAND)
+    open(scheduler.live_path(task_id), "w").write("hello\n")
+    env.active = True
+    client = A.app.test_client()
+    data = client.get(f"/api/tasks/{task_id}/live?offset=0").get_json()
+    assert data["text"] == "hello\n" and data["running"] is True
+    assert client.get("/api/tasks/ffffffffffff/live").status_code == 404

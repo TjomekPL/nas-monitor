@@ -1183,6 +1183,14 @@ def api_tasks_stop(task_id):
     return _tasks_respond(scheduler.stop(task_id), "stop", _task_name(task_id))
 
 
+@app.route("/api/tasks/<task_id>/live")
+def api_tasks_live(task_id):
+    result = scheduler.live_output(task_id, request.args.get("offset", 0))
+    if not result["success"]:
+        return _fail_json(result, 404)
+    return jsonify(result)
+
+
 @app.route("/api/tasks/<task_id>/history")
 def api_tasks_history(task_id):
     result = scheduler.history(task_id)

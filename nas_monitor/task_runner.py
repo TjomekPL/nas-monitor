@@ -31,6 +31,7 @@ import collections
 import datetime
 import fcntl
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -61,20 +62,63 @@ def _now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
+_PROGRESS_RE = re.compile(r"^\s*[\d.,]+\s?[KMGTP]?B?\s+\d+%\s")
+LIVE_MAX_BYTES = 2_000_000    # the live file is trimmed to its last LIVE_KEEP_BYTES past this
+LIVE_KEEP_BYTES = 500_000
+PROGRESS_INTERVAL = 2.0       # seconds between rsync progress lines in the live view
+
+
 class Log:
-    """Bounded output buffer with timestamps."""
+    """Output of a run. Two destinations: a bounded, timestamped tail that
+    goes into the history, and (once open_live() was called) a live file
+    the dashboard's preview window follows while the task runs. rsync's
+    progress lines go to the live file only, at most one every couple of
+    seconds, so they neither flood nor push real lines out of the history."""
 
     def __init__(self) -> None:
         self.lines: collections.deque[str] = collections.deque(maxlen=400)
+        self.live_path: str | None = None
+        self._last_progress = 0.0
+
+    def open_live(self, path: str) -> None:
+        self.live_path = path
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            os.close(fd)
+        except OSError:
+            self.live_path = None
+
+    def _live(self, text: str) -> None:
+        if not self.live_path:
+            return
+        try:
+            with open(self.live_path, "a", encoding="utf-8", errors="replace") as fh:
+                fh.write(text + "\n")
+            if os.path.getsize(self.live_path) > LIVE_MAX_BYTES:
+                with open(self.live_path, "rb") as fh:
+                    fh.seek(-LIVE_KEEP_BYTES, os.SEEK_END)
+                    tail = fh.read()
+                with open(self.live_path, "wb") as fh:
+                    fh.write(b"[...]\n" + tail.split(b"\n", 1)[-1])
+        except OSError:
+            self.live_path = None
 
     def add(self, text: str) -> None:
         stamp = datetime.datetime.now().strftime("%H:%M:%S")
         for line in str(text).splitlines() or [""]:
             self.lines.append(f"[{stamp}] {line}")
+            self._live(f"[{stamp}] {line}")
 
     def raw(self, text: str) -> None:
         for line in str(text).splitlines():
+            if _PROGRESS_RE.match(line):
+                now = time.monotonic()
+                if now - self._last_progress >= PROGRESS_INTERVAL:
+                    self._last_progress = now
+                    self._live(line.strip())
+                continue
             self.lines.append(line)
+            self._live(line)
 
     def tail(self) -> str:
         text = "\n".join(self.lines)
@@ -151,9 +195,10 @@ def _mount_containing(path: str) -> dict[str, Any] | None:
 
 def rsync_command(task: dict[str, Any]) -> list[str]:
     dest_mount = _mount_containing(task["dest"])
-    flags = RSYNC_PERMISSIVE_FLAGS if dest_mount and dest_mount["protocol"] == "smb" else RSYNC_FULL_FLAGS
+    dest_smb = (dest_mount and dest_mount["protocol"] == "smb") or task.get("_dest_protocol") == "smb"
+    flags = RSYNC_PERMISSIVE_FLAGS if dest_smb else RSYNC_FULL_FLAGS
     rsync = system_tools.find_binary("rsync") or "rsync"
-    cmd = [rsync, *flags, "--partial", "--human-readable", "--stats"]
+    cmd = [rsync, *flags, "--partial", "--human-readable", "--stats", "--info=name1,progress2"]
     if task.get("delete"):
         cmd.append("--delete")
     for pattern in task.get("excludes", []):
@@ -259,7 +304,12 @@ class RemoteRoutine:
                  clock: Callable[[], float] = time.monotonic):
         self.task, self.log, self.sleep, self.clock = task, log, sleep, clock
         self.cfg = task["remote"]
-        self.mount = remote_mounts.get_mount(self.cfg["mount_id"])
+        self.temp = "endpoint" in self.cfg
+        if self.temp:
+            # a remote location used only for this run: mounted in a private directory
+            self.mount = remote_mounts.endpoint_record(f"task-{task['id']}", self.cfg["endpoint"])
+        else:
+            self.mount = remote_mounts.get_mount(self.cfg["mount_id"])
         self.woke = False
         self.mounted_by_us = False
         self.ports: list[int] = []
@@ -283,6 +333,9 @@ class RemoteRoutine:
         self.ports = self._ports()
         if remote_power.host_up(host, self.ports):
             self.log.add(f"{host} is already up - it will be left on afterwards")
+        elif not self.cfg.get("mac"):
+            self.log.add(f"{host} does not answer and no MAC address is set for Wake-on-LAN - start it by hand")
+            raise StepFailed("host_down")
         else:
             self.log.add(f"{host} is off - sending Wake-on-LAN to {self.cfg['mac']}")
             self.woke = True
@@ -310,18 +363,26 @@ class RemoteRoutine:
             self.log.add(f"{host} is up - waiting {SETTLE_SECONDS} s for its services to settle")
             self.sleep(SETTLE_SECONDS)
         if not remote_mounts.is_mounted(self.mount):
-            res = remote_mounts.mount(self.mount["id"])
+            res = remote_mounts.temp_mount(self.mount) if self.temp else remote_mounts.mount(self.mount["id"])
             if not res["success"]:
                 self.log.add("mount failed: " + str(res.get("error_context", {}).get("detail", res.get("error_code"))))
                 raise StepFailed("mount_failed")
             self.mounted_by_us = True
             self.log.add(f"mounted {self.mount['name']}")
 
+    def effective_task(self) -> dict[str, Any]:
+        """The task with the remote side pointing into the temporary mount."""
+        if not self.temp:
+            return self.task
+        side = self.cfg["side"]
+        path = self.mount["mountpoint"] + self.task[side]
+        return {**self.task, side: path, "_dest_protocol": self.mount["protocol"] if side == "dest" else None}
+
     def finish(self) -> str | None:
         """Unmount and shut down. Returns a failure reason, or None."""
         reason = None
         if self.mount is not None and self.mounted_by_us:
-            res = remote_mounts.unmount(self.mount["id"])
+            res = remote_mounts.temp_unmount(self.mount) if self.temp else remote_mounts.unmount(self.mount["id"])
             if res["success"]:
                 self.log.add(f"unmounted {self.mount['name']}")
             else:
@@ -377,6 +438,8 @@ def run_task(task_id: str, sleep: Callable[[float], None] = time.sleep, clock: C
         os.close(lock_fd)
         return 0
 
+    log.open_live(scheduler.live_path(task_id))
+    log.add("task started")
     _append_run(task_id, {**base, "status": "running", "output": ""})
     deadline = clock() + task["timeout_minutes"] * 60
     status, reason = "ok", ""
@@ -395,10 +458,12 @@ def run_task(task_id: str, sleep: Callable[[float], None] = time.sleep, clock: C
 
     try:
         if task["kind"] == "rsync":
+            work = task
             if task.get("remote"):
                 routine = RemoteRoutine(task, log, sleep=sleep, clock=clock)
                 routine.start()
-            do_rsync(task, log, deadline)
+                work = routine.effective_task()
+            do_rsync(work, log, deadline)
         elif task["kind"] == "command":
             do_command(task, log, deadline)
         else:

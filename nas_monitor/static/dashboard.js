@@ -6433,7 +6433,7 @@ remoteEl("mountpoint").addEventListener("input", () => { remoteMountpointTouched
 remoteEl("name").addEventListener("input", () => {
   if (remoteMountpointTouched) return;
   const slug = remoteSlug(remoteEl("name").value);
-  remoteEl("mountpoint").value = slug ? `/mnt/${slug}` : "";
+  remoteEl("mountpoint").value = slug ? `/srv/remote/${slug}` : "";
 });
 remoteEl("cancel").addEventListener("click", () => remoteDialog.close());
 document.getElementById("add-remote-btn").addEventListener("click", () => openRemoteDialog(null));
@@ -6482,6 +6482,7 @@ async function loadTasks() {
     tasksData = data.tasks || [];
     tasksMounts = data.remote_mounts || [];
     renderTasks();
+    fillTaskLiveSelect();
   } catch (err) {
     emptyState(tasksContainer, t("msg.loadErrorTasks", { detail: err.message }));
   }
@@ -6500,8 +6501,15 @@ function taskScheduleText(s) {
 
 function taskSummaryText(task) {
   if (task.kind === "rsync") {
-    const base = t("ui.tasks.summaryRsync", { source: task.source, dest: task.dest });
-    return task.remote ? base + " " + t("ui.tasks.summaryRemote") : base;
+    let source = task.source;
+    let dest = task.dest;
+    const ep = task.remote && task.remote.endpoint;
+    if (ep) {
+      const where = `${ep.protocol}://${ep.host}/${ep.remote_path.replace(/^\/+/, "")}`;
+      if (task.remote.side === "source") source = where + task.source; else dest = where + task.dest;
+    }
+    const base = t("ui.tasks.summaryRsync", { source, dest });
+    return task.remote && !ep ? base + " " + t("ui.tasks.summaryRemote") : base;
   }
   if (task.kind === "command") return task.command.length > 70 ? task.command.slice(0, 70) + "\u2026" : task.command;
   if (task.action === "scrub") return t("ui.tasks.summaryScrub", { array: task.array });
@@ -6579,6 +6587,7 @@ function renderTasks() {
       actions.appendChild(b);
     };
     addButton(task.running ? t("ui.tasks.stopBtn") : t("ui.tasks.runBtn"), () => taskAction(task, task.running ? "stop" : "run"));
+    addButton(t("ui.tasks.liveBtn"), () => showTaskLive(task.id));
     addButton(t("ui.tasks.historyBtn"), () => openTaskHistory(task));
     addButton(task.enabled ? t("ui.tasks.disableBtn") : t("ui.tasks.enableBtn"), () => taskSetEnabled(task, !task.enabled));
     addButton(t("ui.tasks.editBtn"), () => openTaskDialog(task));
@@ -6607,7 +6616,8 @@ async function taskCall(method, url, body, okMessage) {
   }
 }
 
-function taskAction(task, action) {
+async function taskAction(task, action) {
+  if (action === "run") showTaskLive(task.id);
   return taskCall("POST", `/api/tasks/${task.id}/${action}`, undefined, t(action === "run" ? "msg.taskStarted" : "msg.taskStopped", { name: task.name }));
 }
 
@@ -6655,6 +6665,10 @@ async function openTaskHistory(task) {
 
 document.getElementById("task-history-close").addEventListener("click", () => taskHistoryDialog.close());
 
+function taskLocationMode() {
+  return taskEl("kind").value === "rsync" ? taskEl("location-mode").value : "local";
+}
+
 function updateTaskKindFields() {
   const kind = taskEl("kind").value;
   taskEl("rsync-fields").style.display = kind === "rsync" ? "" : "none";
@@ -6664,8 +6678,27 @@ function updateTaskKindFields() {
   taskEl("array-row").style.display = action === "scrub" ? "" : "none";
   taskEl("device-row").style.display = action === "smart_test" ? "" : "none";
   taskEl("test-row").style.display = action === "smart_test" ? "" : "none";
-  taskEl("remote-fields").style.display = taskEl("remote-enabled").checked ? "" : "none";
+  const mode = taskLocationMode();
+  const endpoint = mode !== "local";
+  taskEl("endpoint-fields").style.display = endpoint ? "" : "none";
+  taskEl("remote-enabled-row").style.display = endpoint ? "none" : "";
+  taskEl("remote-mount-row").style.display = endpoint ? "none" : "";
+  const wakeOn = endpoint || taskEl("remote-enabled").checked;
+  taskEl("remote-fields").style.display = wakeOn ? "" : "none";
   taskEl("shutdown-fields").style.display = taskEl("shutdown").checked ? "" : "none";
+  // which side holds a folder on the remote machine instead of a local path
+  for (const side of ["source", "dest"]) {
+    const remoteSide = mode === side;
+    taskEl(side + "-browse").style.display = remoteSide ? "none" : "";
+    taskEl(side + "-label").textContent = t(remoteSide ? "ui.tasks.subpathLabel" : (side === "source" ? "ui.tasks.sourceLabel" : "ui.tasks.destLabel"));
+    taskEl(side).placeholder = remoteSide ? "/folder" : (side === "source" ? "/srv/dane" : "/srv/kopie");
+  }
+  const proto = taskEl("ep-protocol").value;
+  taskEl("ep-smb").style.display = proto === "smb" ? "" : "none";
+  taskEl("ep-ssh").style.display = proto === "sshfs" ? "" : "none";
+  taskEl("ep-browse-block").style.display = proto === "sshfs" ? "none" : "";
+  taskEl("ep-path-label").textContent = t({ smb: "ui.remote.pathLabelSmb", nfs: "ui.remote.pathLabelNfs", sshfs: "ui.remote.pathLabelSsh" }[proto]);
+  taskEl("ep-share-label").textContent = t(proto === "nfs" ? "ui.remote.exportPick" : "ui.remote.sharePick");
 }
 
 function updateTaskScheduleFields() {
@@ -6730,8 +6763,24 @@ function openTaskDialog(task) {
   taskEl("delete").checked = Boolean(task && task.delete);
   taskEl("excludes").value = task && task.excludes ? task.excludes.join("\n") : "";
   const r = task && task.remote;
-  taskEl("remote-enabled").checked = Boolean(r);
-  fillTaskMountSelect(r ? r.mount_id : null);
+  const ep = r && r.endpoint ? r.endpoint : null;
+  taskEl("location-mode").value = ep ? r.side : "local";
+  taskEl("ep-protocol").value = ep ? ep.protocol : "smb";
+  taskEl("ep-host").value = ep ? ep.host : "";
+  taskEl("ep-path").value = ep ? ep.remote_path : "";
+  taskEl("ep-smb-user").value = ep ? (ep.smb_user || "") : "";
+  taskEl("ep-smb-password").value = "";
+  taskEl("ep-smb-password-clear").checked = false;
+  taskEl("ep-smb-password-clear-row").style.display = ep && ep.password_set ? "" : "none";
+  taskEl("ep-smb-password-hint").textContent = ep && ep.password_set ? t("ui.remote.smbPasswordSetHint") : "";
+  taskEl("ep-smb-domain").value = ep ? (ep.smb_domain || "") : "";
+  taskEl("ep-smb-version").value = ep && ep.smb_version ? ep.smb_version : "auto";
+  taskEl("ep-ssh-user").value = ep ? (ep.ssh_user || "") : "";
+  taskEl("ep-ssh-port").value = ep && ep.ssh_port ? ep.ssh_port : 22;
+  taskEl("ep-ssh-key-user").value = ep && ep.ssh_key_user ? ep.ssh_key_user : "nas-sync";
+  resetTaskBrowse();
+  taskEl("remote-enabled").checked = Boolean(r && !ep);
+  fillTaskMountSelect(r && !ep ? r.mount_id : null);
   taskEl("mac").value = r ? r.mac : "";
   taskEl("boot-timeout").value = r ? r.boot_timeout : 300;
   taskEl("shutdown").checked = r ? r.shutdown : true;
@@ -6774,7 +6823,29 @@ function readTaskForm() {
     body.dest = taskEl("dest").value;
     body.delete = taskEl("delete").checked;
     body.excludes = taskEl("excludes").value.split("\n").map((x) => x.trim()).filter(Boolean);
-    if (taskEl("remote-enabled").checked) {
+    const mode = taskLocationMode();
+    if (mode !== "local") {
+      const protocol = taskEl("ep-protocol").value;
+      const endpoint = { protocol, host: taskEl("ep-host").value.trim(), remote_path: taskEl("ep-path").value };
+      if (protocol === "smb") {
+        endpoint.smb_user = taskEl("ep-smb-user").value;
+        endpoint.smb_domain = taskEl("ep-smb-domain").value;
+        endpoint.smb_version = taskEl("ep-smb-version").value;
+        endpoint.password = taskEl("ep-smb-password").value;
+        endpoint.clear_password = taskEl("ep-smb-password-clear").checked;
+      } else if (protocol === "sshfs") {
+        endpoint.ssh_user = taskEl("ep-ssh-user").value;
+        endpoint.ssh_port = Number(taskEl("ep-ssh-port").value);
+        endpoint.ssh_key_user = taskEl("ep-ssh-key-user").value;
+      }
+      const remote = { side: mode, endpoint, mac: taskEl("mac").value, boot_timeout: Number(taskEl("boot-timeout").value), shutdown: taskEl("shutdown").checked };
+      if (remote.shutdown) {
+        remote.ssh_user = taskEl("ssh-user").value;
+        remote.ssh_port = Number(taskEl("ssh-port").value);
+        remote.ssh_key_user = taskEl("ssh-key-user").value;
+      }
+      body.remote = remote;
+    } else if (taskEl("remote-enabled").checked) {
       const remote = {
         mount_id: taskEl("remote-mount").value,
         mac: taskEl("mac").value,
@@ -6808,6 +6879,85 @@ taskEl("kind").addEventListener("change", () => {
   updateTaskKindFields();
 });
 taskEl("action").addEventListener("change", updateTaskKindFields);
+taskEl("location-mode").addEventListener("change", () => { updateTaskKindFields(); prefillTaskSshFromEndpoint(); });
+taskEl("ep-protocol").addEventListener("change", () => { updateTaskKindFields(); resetTaskBrowse(); prefillTaskSshFromEndpoint(); });
+taskEl("ep-host").addEventListener("input", resetTaskBrowse);
+
+function resetTaskBrowse() {
+  taskEl("ep-share-row").style.display = "none";
+  taskEl("ep-share-select").innerHTML = "";
+  taskEl("ep-browse-status").textContent = "";
+  taskEl("ep-browse-status").classList.remove("error");
+}
+
+function prefillTaskSshFromEndpoint() {
+  // the machine we log in to for the shutdown is the one we mount: offer its SSH login as the default
+  if (taskEl("ep-protocol").value === "sshfs") {
+    if (!taskEl("ssh-user").value) taskEl("ssh-user").value = taskEl("ep-ssh-user").value;
+    taskEl("ssh-port").value = taskEl("ep-ssh-port").value || 22;
+    taskEl("ssh-key-user").value = taskEl("ep-ssh-key-user").value || "nas-sync";
+  }
+}
+
+taskEl("ep-browse-btn").addEventListener("click", async () => {
+  resetTaskBrowse();
+  const status = taskEl("ep-browse-status");
+  const protocol = taskEl("ep-protocol").value;
+  const host = taskEl("ep-host").value.trim();
+  if (!host) {
+    status.classList.add("error");
+    status.textContent = t("ui.remote.browseNeedHost");
+    taskEl("ep-host").focus();
+    return;
+  }
+  const body = { protocol, host };
+  if (protocol === "smb") {
+    body.smb_user = taskEl("ep-smb-user").value;
+    body.smb_domain = taskEl("ep-smb-domain").value;
+    body.smb_version = taskEl("ep-smb-version").value;
+    body.password = taskEl("ep-smb-password").value;
+    if (taskEditingId) body.task_id = taskEditingId;
+  }
+  const btn = taskEl("ep-browse-btn");
+  btn.disabled = true;
+  status.textContent = t("ui.remote.browseLoading");
+  try {
+    const { res, data, ok } = await remoteApi("POST", "/api/remote-mounts/discover", body);
+    if (!ok) {
+      status.classList.add("error");
+      status.textContent = apiErrorMessage(data, res);
+      return;
+    }
+    if (!data.shares.length) {
+      status.textContent = t("ui.remote.browseNone");
+      return;
+    }
+    const select = taskEl("ep-share-select");
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = t("ui.remote.browseChoose", { count: data.shares.length });
+    select.appendChild(placeholder);
+    for (const share of data.shares) {
+      const opt = document.createElement("option");
+      opt.value = share.name;
+      opt.textContent = share.comment ? `${share.name} - ${share.comment}` : share.name;
+      select.appendChild(opt);
+    }
+    const current = taskEl("ep-path").value;
+    if (data.shares.some((x) => x.name === current)) select.value = current;
+    status.textContent = "";
+    taskEl("ep-share-row").style.display = "";
+  } catch (err) {
+    status.classList.add("error");
+    status.textContent = t("msg.connectionErrorDetail", { detail: err.message });
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+taskEl("ep-share-select").addEventListener("change", () => {
+  if (taskEl("ep-share-select").value) taskEl("ep-path").value = taskEl("ep-share-select").value;
+});
 taskEl("remote-enabled").addEventListener("change", () => { updateTaskKindFields(); prefillTaskSshFromMount(); });
 taskEl("shutdown").addEventListener("change", updateTaskKindFields);
 taskEl("remote-mount").addEventListener("change", prefillTaskSshFromMount);
@@ -6849,6 +6999,108 @@ taskForm.addEventListener("submit", async (event) => {
     taskSubmit.disabled = false;
   }
 });
+
+// ---- Live preview of running tasks ------------------------------------------------
+
+const taskLive = {
+  open: false, taskId: null, offset: 0, timer: null, busy: false, wasRunning: false,
+};
+try { taskLive.open = localStorage.getItem("nasTaskLiveOpen") === "1"; } catch (e) { /* storage is optional */ }
+const taskLiveConsole = document.getElementById("task-live-console");
+const taskLiveStatus = document.getElementById("task-live-status");
+const taskLiveSelect = document.getElementById("task-live-select");
+const TASK_LIVE_MAX_CHARS = 300000;
+
+function fillTaskLiveSelect() {
+  const previous = taskLive.taskId;
+  taskLiveSelect.innerHTML = "";
+  for (const task of tasksData) {
+    const opt = document.createElement("option");
+    opt.value = task.id;
+    opt.textContent = task.running ? `\u25b6 ${task.name}` : task.name;
+    taskLiveSelect.appendChild(opt);
+  }
+  const running = tasksData.find((x) => x.running);
+  let wanted = tasksData.some((x) => x.id === previous) ? previous : (running ? running.id : (tasksData[0] ? tasksData[0].id : null));
+  // nothing chosen by hand yet and something is running: follow it
+  if (!taskLive.chosen && running) wanted = running.id;
+  selectTaskLive(wanted, false);
+  applyTaskLiveOpen();
+}
+
+function selectTaskLive(id, byHand) {
+  if (byHand) taskLive.chosen = true;
+  taskLiveSelect.value = id || "";
+  if (id === taskLive.taskId) return;
+  taskLive.taskId = id;
+  taskLive.offset = 0;
+  taskLive.wasRunning = false;
+  taskLiveConsole.textContent = "";
+  taskLiveStatus.textContent = "";
+  pollTaskLive();
+}
+
+function applyTaskLiveOpen() {
+  document.getElementById("task-live-body").style.display = taskLive.open ? "" : "none";
+  document.getElementById("task-live-toggle").textContent = t(taskLive.open ? "ui.tasks.liveHide" : "ui.tasks.liveShow");
+  if (taskLive.open && !taskLive.timer) {
+    taskLive.timer = setInterval(pollTaskLive, 1500);
+    pollTaskLive();
+  } else if (!taskLive.open && taskLive.timer) {
+    clearInterval(taskLive.timer);
+    taskLive.timer = null;
+  }
+}
+
+function setTaskLiveOpen(open) {
+  taskLive.open = open;
+  try { localStorage.setItem("nasTaskLiveOpen", open ? "1" : "0"); } catch (e) { /* optional */ }
+  applyTaskLiveOpen();
+}
+
+function showTaskLive(id) {
+  selectTaskLive(id, true);
+  setTaskLiveOpen(true);
+  document.getElementById("task-live-card").scrollIntoView({ block: "nearest" });
+}
+
+async function pollTaskLive() {
+  if (!taskLive.open || !taskLive.taskId || taskLive.busy) return;
+  const panel = document.querySelector('.tab-panel[data-tab="tasks"]');
+  if (document.hidden || !panel || !panel.classList.contains("active")) return;
+  taskLive.busy = true;
+  const id = taskLive.taskId;
+  try {
+    const res = await fetch(`/api/tasks/${id}/live?offset=${taskLive.offset}`);
+    if (id !== taskLive.taskId) return;
+    if (!res.ok) {
+      taskLiveStatus.textContent = "";
+      return;
+    }
+    const data = await res.json();
+    if (data.reset) taskLiveConsole.textContent = "";
+    if (data.text) {
+      const el = taskLiveConsole;
+      const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+      el.textContent += data.text;
+      if (el.textContent.length > TASK_LIVE_MAX_CHARS) el.textContent = el.textContent.slice(-TASK_LIVE_MAX_CHARS);
+      if (atBottom) el.scrollTop = el.scrollHeight;
+    }
+    taskLive.offset = data.offset;
+    taskLiveStatus.textContent = data.running ? t("ui.tasks.status.running") : (taskLiveConsole.textContent ? t("ui.tasks.liveFinished") : t("ui.tasks.liveNothing"));
+    if (taskLive.wasRunning !== data.running) {
+      taskLive.wasRunning = data.running;
+      loadTasks();
+    }
+  } catch (err) {
+    taskLiveStatus.textContent = "";
+  } finally {
+    taskLive.busy = false;
+  }
+}
+
+document.getElementById("task-live-toggle").addEventListener("click", () => setTaskLiveOpen(!taskLive.open));
+taskLiveSelect.addEventListener("change", () => selectTaskLive(taskLiveSelect.value, true));
 
 // ---- Directory picker (rsync source / destination) ----------------------------
 
@@ -6912,24 +7164,26 @@ async function openPathPicker(inputId) {
   const shortcuts = document.getElementById("picker-shortcuts");
   shortcuts.innerHTML = "";
   shortcuts.appendChild(pickerShortcutButton("/srv", "/srv"));
-  shortcuts.appendChild(pickerShortcutButton("/mnt", "/mnt"));
-  shortcuts.appendChild(pickerShortcutButton("/", "/"));
-  for (const m of tasksMounts) shortcuts.appendChild(pickerShortcutButton(m.name, m.mountpoint, m.mountpoint));
+  // remote disks mounted outside /srv (set up before everything moved there) stay reachable
+  for (const m of tasksMounts) {
+    if (!m.mountpoint.startsWith("/srv/")) shortcuts.appendChild(pickerShortcutButton(m.name, m.mountpoint, m.mountpoint));
+  }
   document.getElementById("picker-error").textContent = "";
   // start at the typed path, walking up to the nearest folder that exists
   let start = (pickerTarget.value || "").trim() || "/srv";
   pathPicker.showModal();
-  while (!(await pickerLoad(start)) && start !== "/") {
-    start = start.replace(/\/[^/]*\/?$/, "") || "/";
+  while (!(await pickerLoad(start)) && start !== "/srv") {
+    const parent = start.replace(/\/[^/]*\/?$/, "") || "/";
+    start = parent.startsWith("/srv") ? parent : "/srv";
   }
   document.getElementById("picker-error").textContent = "";
 }
 
 taskEl("source-browse").addEventListener("click", () => openPathPicker("source"));
 taskEl("dest-browse").addEventListener("click", () => openPathPicker("dest"));
-document.getElementById("picker-open").addEventListener("click", () => pickerLoad(document.getElementById("picker-path").value.trim() || "/"));
+document.getElementById("picker-open").addEventListener("click", () => pickerLoad(document.getElementById("picker-path").value.trim() || "/srv"));
 document.getElementById("picker-path").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") { e.preventDefault(); pickerLoad(e.target.value.trim() || "/"); }
+  if (e.key === "Enter") { e.preventDefault(); pickerLoad(e.target.value.trim() || "/srv"); }
 });
 document.getElementById("picker-cancel").addEventListener("click", () => pathPicker.close());
 document.getElementById("picker-select").addEventListener("click", () => {

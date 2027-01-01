@@ -252,33 +252,35 @@ def _ssh_key_path(key_user: str) -> str | None:
         return None
 
 
-def fstab_line(m: dict[str, Any]) -> str:
-    """The one fstab line for a record."""
-    common = [f"x-systemd.mount-timeout={FSTAB_MOUNT_TIMEOUT}", "_netdev", "nofail"]
-    if not m.get("auto", True):
-        common.append("noauto")
-    common.append("ro" if m.get("read_only") else "rw")
+def _protocol_options(m: dict[str, Any]) -> tuple[str, str, list[str]]:
+    """(source, filesystem type, protocol-specific options) of a record."""
     protocol = m["protocol"]
     if protocol == "smb":
         source = "//" + m["host"] + "/" + m["remote_path"]
         opts = ["credentials=" + _creds_path(m["id"])] if m.get("smb_user") else ["guest"]
         if m.get("smb_version", "auto") != "auto":
             opts.append("vers=" + m["smb_version"])
-        opts += ["iocharset=utf8"] + common
-        fstype = "cifs"
-    elif protocol == "nfs":
-        source = m["host"] + ":" + m["remote_path"]
-        opts = ["soft", "timeo=100", "retrans=3"] + common
-        fstype = "nfs"
-    else:
-        source = f"{m['ssh_user']}@{m['host']}:{m['remote_path']}"
-        key = _ssh_key_path(m.get("ssh_key_user", DEFAULT_SSH_KEY_USER)) or ""
-        opts = [
-            f"IdentityFile={key}", f"port={m.get('ssh_port', 22)}", "reconnect", "ServerAliveInterval=15",
-            "ServerAliveCountMax=3", "StrictHostKeyChecking=accept-new", "BatchMode=yes", "allow_other",
-        ] + common
-        fstype = "fuse.sshfs"
-    return f"{_fstab_escape(source)} {_fstab_escape(m['mountpoint'])} {fstype} {','.join(opts)} 0 0"
+        opts += ["iocharset=utf8"]
+        return source, "cifs", opts
+    if protocol == "nfs":
+        return m["host"] + ":" + m["remote_path"], "nfs", ["soft", "timeo=100", "retrans=3"]
+    source = f"{m['ssh_user']}@{m['host']}:{m['remote_path']}"
+    key = _ssh_key_path(m.get("ssh_key_user", DEFAULT_SSH_KEY_USER)) or ""
+    opts = [
+        f"IdentityFile={key}", f"port={m.get('ssh_port', 22)}", "reconnect", "ServerAliveInterval=15",
+        "ServerAliveCountMax=3", "StrictHostKeyChecking=accept-new", "BatchMode=yes", "allow_other",
+    ]
+    return source, "fuse.sshfs", opts
+
+
+def fstab_line(m: dict[str, Any]) -> str:
+    """The one fstab line for a record."""
+    common = [f"x-systemd.mount-timeout={FSTAB_MOUNT_TIMEOUT}", "_netdev", "nofail"]
+    if not m.get("auto", True):
+        common.append("noauto")
+    common.append("ro" if m.get("read_only") else "rw")
+    source, fstype, opts = _protocol_options(m)
+    return f"{_fstab_escape(source)} {_fstab_escape(m['mountpoint'])} {fstype} {','.join(opts + common)} 0 0"
 
 
 def _render_block(mounts: list[dict[str, Any]]) -> str:
@@ -709,8 +711,11 @@ def discover(data: dict[str, Any]) -> dict[str, Any]:
         return _bad(result, "smb_version")
     password = data.get("password") if isinstance(data.get("password"), str) else ""
     mount_id = data.get("mount_id")
+    task_id = data.get("task_id")
     if not password and isinstance(mount_id, str) and _ID_RE.match(mount_id):
         password = _read_creds_password(mount_id) or ""
+    elif not password and isinstance(task_id, str) and _ID_RE.match(task_id):
+        password = _read_creds_password(f"task-{task_id}") or ""
     if not _password_ok(password):
         return _bad(result, "password")
 
@@ -728,4 +733,93 @@ def discover(data: dict[str, Any]) -> dict[str, Any]:
     if code != 0 and not shares:
         return _discover_failure(result, code, out, err)
     result.update(success=True, shares=shares)
+    return result
+
+
+# --------------------------------------------------------------------------
+# One-off remote locations (used by scheduled tasks): the same kind of record
+# as a remote disk, but mounted only for the length of a run, in a private
+# directory under /run, never written to fstab.
+# --------------------------------------------------------------------------
+
+RUN_MOUNT_DIR = "/run/nas-monitor"
+ENDPOINT_FIELDS = ("protocol", "host", "remote_path", "smb_user", "smb_domain", "smb_version", "ssh_user", "ssh_port", "ssh_key_user")
+
+
+def validate_endpoint(data: Any, existing: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """(clean endpoint, None) or (None, error). Same rules as a remote disk
+    (it borrows _validate), minus everything about where it is mounted."""
+    if not isinstance(data, dict):
+        return None, _bad({"success": False}, "endpoint")
+    merged = {k: data[k] for k in ENDPOINT_FIELDS if k in data}
+    merged.update(name="endpoint", mountpoint="/srv/endpoint", auto=False, read_only=False)
+    base = dict(existing or {})
+    base.update(name="endpoint", mountpoint="/srv/endpoint", auto=False, read_only=False)
+    rec, err = _validate(merged, base, [])
+    if err:
+        return None, err
+    for key in ("name", "mountpoint", "auto", "read_only"):
+        rec.pop(key, None)
+    return rec, None
+
+
+def endpoint_record(key: str, endpoint: dict[str, Any], mountpoint: str | None = None) -> dict[str, Any]:
+    """A mount-like record for an endpoint; `key` names its credentials file."""
+    return {**endpoint, "id": key, "name": f"{endpoint['host']}:{endpoint['remote_path']}",
+            "mountpoint": mountpoint or os.path.join(RUN_MOUNT_DIR, key), "read_only": False, "auto": False}
+
+
+def write_endpoint_password(key: str, endpoint: dict[str, Any], password: str) -> None:
+    _write_creds(key, endpoint.get("smb_user", ""), password, endpoint.get("smb_domain", ""))
+
+
+def endpoint_password_set(key: str, endpoint: dict[str, Any]) -> bool:
+    return bool(endpoint.get("protocol") == "smb" and endpoint.get("smb_user") and _read_creds_password(key))
+
+
+def endpoint_password_ok(password: str) -> bool:
+    return _password_ok(password)
+
+
+def remove_endpoint_password(key: str) -> None:
+    _remove_creds(key)
+
+
+def temp_mount(m: dict[str, Any]) -> dict[str, Any]:
+    """Mount a one-off record at its private mount point."""
+    result: dict[str, Any] = {"success": False}
+    if is_mounted(m):
+        result["success"] = True
+        return result
+    try:
+        os.makedirs(os.path.dirname(m["mountpoint"]), mode=0o700, exist_ok=True)
+        os.makedirs(m["mountpoint"], mode=0o700, exist_ok=True)
+    except OSError as exc:
+        return errors.io_failed(result, exc, m["mountpoint"])
+    if m["protocol"] == "sshfs" and _ssh_key_path(m.get("ssh_key_user", DEFAULT_SSH_KEY_USER)) is None:
+        return errors.fail(result, "remote_mounts.no_ssh_key", user=m.get("ssh_key_user", DEFAULT_SSH_KEY_USER))
+    mount_bin = system_tools.find_binary("mount")
+    if mount_bin is None:
+        return errors.tool_missing(result, "mount")
+    source, fstype, opts = _protocol_options(m)
+    code, out, err = system_tools.run([mount_bin, "-t", fstype, "-o", ",".join(opts + ["rw"]), source, m["mountpoint"]], timeout=MOUNT_TIMEOUT)
+    if code != 0 or not is_mounted(m):
+        detail = (err or out or f"mount exited {code}").strip()[:400]
+        return errors.fail(result, "remote_mounts.mount_failed", name=m["name"], detail=detail)
+    result["success"] = True
+    return result
+
+
+def temp_unmount(m: dict[str, Any]) -> dict[str, Any]:
+    result: dict[str, Any] = {"success": False}
+    if is_mounted(m):
+        umount_bin = system_tools.find_binary("umount")
+        if umount_bin is None:
+            return errors.tool_missing(result, "umount")
+        code, out, err = system_tools.run([umount_bin, m["mountpoint"]], timeout=MOUNT_TIMEOUT)
+        if code != 0 and is_mounted(m):
+            detail = (err or out or f"umount exited {code}").strip()[:400]
+            return errors.fail(result, "remote_mounts.unmount_failed", name=m["name"], detail=detail)
+    _rmdir_if_empty(m["mountpoint"])
+    result["success"] = True
     return result

@@ -165,7 +165,41 @@ def _validate_schedule(raw: Any) -> tuple[dict[str, Any] | None, str | None]:
     return out, None
 
 
+def _validate_wake(raw: dict[str, Any], defaults: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """mac / boot_timeout / shutdown (+ ssh login) - shared by both modes.
+    An empty MAC means "do not wake it, it has to be running already"."""
+    result: dict[str, Any] = {"success": False}
+    mac_raw = raw.get("mac")
+    if mac_raw in (None, ""):
+        mac = ""
+    else:
+        mac = remote_power.normalize_mac(mac_raw)
+        if mac is None:
+            return None, _bad(result, "remote.mac")
+    boot_timeout = _int_in(raw.get("boot_timeout", 300), 30, 1800)
+    if boot_timeout is None:
+        return None, _bad(result, "remote.boot_timeout")
+    shutdown = raw.get("shutdown", True)
+    if not isinstance(shutdown, bool):
+        return None, _bad(result, "remote.shutdown")
+    shutdown = shutdown and bool(mac)   # only a server that we wake is ever shut down
+    out: dict[str, Any] = {"mac": mac, "boot_timeout": boot_timeout, "shutdown": shutdown}
+    if shutdown:
+        user = raw.get("ssh_user", defaults.get("ssh_user"))
+        if not isinstance(user, str) or not _SSH_USER_RE.match(user):
+            return None, _bad(result, "remote.ssh_user")
+        port = _int_in(raw.get("ssh_port", defaults.get("ssh_port", 22)), 1, 65535)
+        if port is None:
+            return None, _bad(result, "remote.ssh_port")
+        key_user = raw.get("ssh_key_user", defaults.get("ssh_key_user", remote_mounts.DEFAULT_SSH_KEY_USER))
+        if not isinstance(key_user, str) or not _SSH_USER_RE.match(key_user):
+            return None, _bad(result, "remote.ssh_key_user")
+        out.update({"ssh_user": user, "ssh_port": port, "ssh_key_user": key_user})
+    return out, None
+
+
 def _validate_remote(raw: Any, source: str, dest: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Remote disk saved in the Remote disks tab (mount_id mode)."""
     result: dict[str, Any] = {"success": False}
     if raw in (None, False) or (isinstance(raw, dict) and not raw.get("enabled", True)):
         return None, None
@@ -174,30 +208,44 @@ def _validate_remote(raw: Any, source: str, dest: str) -> tuple[dict[str, Any] |
     mount = remote_mounts.get_mount(raw.get("mount_id")) if isinstance(raw.get("mount_id"), str) else None
     if mount is None:
         return None, errors.fail(result, "tasks.remote_mount_missing")
-    mac = remote_power.normalize_mac(raw.get("mac"))
-    if mac is None:
-        return None, _bad(result, "remote.mac")
-    boot_timeout = _int_in(raw.get("boot_timeout", 300), 30, 1800)
-    if boot_timeout is None:
-        return None, _bad(result, "remote.boot_timeout")
-    shutdown = raw.get("shutdown", True)
-    if not isinstance(shutdown, bool):
-        return None, _bad(result, "remote.shutdown")
-    out: dict[str, Any] = {"mount_id": mount["id"], "mac": mac, "boot_timeout": boot_timeout, "shutdown": shutdown}
-    if shutdown:
-        user = raw.get("ssh_user", mount.get("ssh_user"))
-        if not isinstance(user, str) or not _SSH_USER_RE.match(user):
-            return None, _bad(result, "remote.ssh_user")
-        port = _int_in(raw.get("ssh_port", mount.get("ssh_port", 22)), 1, 65535)
-        if port is None:
-            return None, _bad(result, "remote.ssh_port")
-        key_user = raw.get("ssh_key_user", mount.get("ssh_key_user", remote_mounts.DEFAULT_SSH_KEY_USER))
-        if not isinstance(key_user, str) or not _SSH_USER_RE.match(key_user):
-            return None, _bad(result, "remote.ssh_key_user")
-        out.update({"ssh_user": user, "ssh_port": port, "ssh_key_user": key_user})
+    wake, err = _validate_wake(raw, mount)
+    if err:
+        return None, err
     if not (_inside(source, mount["mountpoint"]) or _inside(dest, mount["mountpoint"])):
         return None, errors.fail(result, "tasks.paths_outside_mount", mountpoint=mount["mountpoint"])
-    return out, None
+    return {"mount_id": mount["id"], **wake}, None
+
+
+def _clean_subpath(value: Any) -> str | None:
+    """A folder inside a share: "" (its root) or "/a/b"."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if value in ("", "/"):
+        return ""
+    return _clean_path("/" + value.lstrip("/"))
+
+
+def _validate_endpoint_remote(raw: dict[str, Any], existing_remote: dict[str, Any] | None) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """A remote location used only for the length of a run (endpoint mode).
+    Returns the record without the password (that goes to a credentials file)."""
+    result: dict[str, Any] = {"success": False}
+    side = raw.get("side")
+    if side not in ("source", "dest"):
+        return None, _bad(result, "remote.side")
+    old_endpoint = (existing_remote or {}).get("endpoint")
+    endpoint, err = remote_mounts.validate_endpoint(raw.get("endpoint"), old_endpoint)
+    if err:
+        return None, err
+    password = raw["endpoint"].get("password") if isinstance(raw.get("endpoint"), dict) else None
+    if password is not None and (not isinstance(password, str) or not remote_mounts.endpoint_password_ok(password)):
+        return None, _bad(result, "remote.password")
+    wake, err = _validate_wake(raw, endpoint)
+    if err:
+        return None, err
+    return {"endpoint": endpoint, "side": side, **wake}, None
 
 
 def _validate(data: dict[str, Any], existing: dict[str, Any] | None, others: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -238,15 +286,33 @@ def _validate(data: dict[str, Any], existing: dict[str, Any] | None, others: lis
     rec["timeout_minutes"] = timeout
 
     if kind == "rsync":
-        source, dest = _clean_path(pick("source")), _clean_path(pick("dest"))
-        if source is None or source == "/":
-            return None, _bad(result, "source")
-        if dest is None:
-            return None, _bad(result, "dest")
-        if dest in PROTECTED_DEST_EXACT or dest.startswith(PROTECTED_DEST_PREFIX):
-            return None, errors.fail(result, "tasks.dest_protected", dest=dest)
-        if source == dest or _inside(dest, source) or _inside(source, dest):
-            return None, errors.fail(result, "tasks.paths_overlap")
+        remote_raw = pick("remote")
+        endpoint_mode = isinstance(remote_raw, dict) and isinstance(remote_raw.get("endpoint"), dict)
+        if endpoint_mode:
+            remote, err = _validate_endpoint_remote(remote_raw, base.get("remote"))
+            if err:
+                return None, err
+            side = remote["side"]
+            subpath = _clean_subpath(pick(side))
+            if subpath is None:
+                return None, _bad(result, side)
+            other = "dest" if side == "source" else "source"
+            local = _clean_path(pick(other))
+            if local is None or (other == "source" and local == "/"):
+                return None, _bad(result, other)
+            if other == "dest" and (local in PROTECTED_DEST_EXACT or local.startswith(PROTECTED_DEST_PREFIX)):
+                return None, errors.fail(result, "tasks.dest_protected", dest=local)
+            source, dest = (subpath, local) if side == "source" else (local, subpath)
+        else:
+            source, dest = _clean_path(pick("source")), _clean_path(pick("dest"))
+            if source is None or source == "/":
+                return None, _bad(result, "source")
+            if dest is None:
+                return None, _bad(result, "dest")
+            if dest in PROTECTED_DEST_EXACT or dest.startswith(PROTECTED_DEST_PREFIX):
+                return None, errors.fail(result, "tasks.dest_protected", dest=dest)
+            if source == dest or _inside(dest, source) or _inside(source, dest):
+                return None, errors.fail(result, "tasks.paths_overlap")
         delete = pick("delete", False)
         if not isinstance(delete, bool):
             return None, _bad(result, "delete")
@@ -255,9 +321,10 @@ def _validate(data: dict[str, Any], existing: dict[str, Any] | None, others: lis
                 or any(_text(e, 200) is None for e in excludes)):
             return None, _bad(result, "excludes")
         rec.update({"source": source, "dest": dest, "delete": delete, "excludes": [e.strip() for e in excludes]})
-        remote, err = _validate_remote(pick("remote"), source, dest)
-        if err:
-            return None, err
+        if not endpoint_mode:
+            remote, err = _validate_remote(remote_raw, source, dest)
+            if err:
+                return None, err
         rec["remote"] = remote
     elif kind == "command":
         command = pick("command")
@@ -414,8 +481,35 @@ def _unit_state(task_id: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------
 
 
+def _endpoint_key(task_id: str) -> str:
+    return f"task-{task_id}"
+
+
+def _store_endpoint_password(task_id: str, rec: dict[str, Any], data: dict[str, Any]) -> dict[str, Any] | None:
+    """Keep the SMB password of a one-off remote location in its own 0600
+    credentials file (never in tasks.json, never returned to the UI)."""
+    key = _endpoint_key(task_id)
+    endpoint = (rec.get("remote") or {}).get("endpoint")
+    if not endpoint or endpoint.get("protocol") != "smb" or not endpoint.get("smb_user"):
+        remote_mounts.remove_endpoint_password(key)
+        return None
+    sent = (data.get("remote") or {}).get("endpoint") if isinstance(data.get("remote"), dict) else None
+    sent = sent if isinstance(sent, dict) else {}
+    password = sent.get("password")
+    if not (isinstance(password, str) and password):
+        password = "" if sent.get("clear_password") is True else (remote_mounts._read_creds_password(key) or "")
+    try:
+        remote_mounts.write_endpoint_password(key, endpoint, password)
+    except OSError as exc:
+        return errors.io_failed({"success": False}, exc, key)
+    return None
+
+
 def _public(task: dict[str, Any]) -> dict[str, Any]:
     out = dict(task)
+    endpoint = (task.get("remote") or {}).get("endpoint")
+    if endpoint:
+        out["remote"] = {**task["remote"], "endpoint": {**endpoint, "password_set": remote_mounts.endpoint_password_set(_endpoint_key(task["id"]), endpoint)}}
     state = _unit_state(task["id"])
     runs = load_runs(task["id"])
     last = runs[-1] if runs else None
@@ -453,6 +547,9 @@ def create(data: dict[str, Any]) -> dict[str, Any]:
             return err
         rec["id"] = secrets.token_hex(6)
         rec["created"] = state_store_now()
+        failed = _store_endpoint_password(rec["id"], rec, data)
+        if failed:
+            return failed
         tasks.append(rec)
         saved = _save(tasks)
         if not saved["success"]:
@@ -478,6 +575,10 @@ def update(task_id: str, data: dict[str, Any]) -> dict[str, Any]:
         if err:
             return err
         rec["id"], rec["created"] = task_id, current.get("created")
+        if "remote" in data:
+            failed = _store_endpoint_password(task_id, rec, data)
+            if failed:
+                return failed
         new_tasks = [rec if t["id"] == task_id else t for t in tasks]
         saved = _save(new_tasks)
         if not saved["success"]:
@@ -506,6 +607,7 @@ def delete(task_id: str) -> dict[str, Any]:
         if not any(t["id"] == task_id for t in tasks):
             return errors.fail(result, "tasks.not_found")
         remove_units(task_id)
+        remote_mounts.remove_endpoint_password(_endpoint_key(task_id))
         saved = _save([t for t in tasks if t["id"] != task_id])
         if not saved["success"]:
             return errors.fail(result, "tasks.save_failed", detail=saved.get("error") or "")
@@ -578,6 +680,43 @@ def failed_tasks() -> list[dict[str, Any]]:
         if status in ("failed", "timeout", "interrupted"):
             out.append({"id": task["id"], "name": task["name"], "status": status, "reason": last.get("reason", "")})
     return out
+
+
+LIVE_DIR = "/run"
+LIVE_CHUNK = 200_000
+
+
+def live_path(task_id: str) -> str:
+    return os.path.join(LIVE_DIR, f"nas-monitor-task-{task_id}.log")
+
+
+def live_output(task_id: str, offset: Any = 0) -> dict[str, Any]:
+    """What a run has printed so far, from byte `offset` on, for the live
+    preview. `reset` tells the client the file was trimmed or replaced by a
+    newer run, so it should drop what it had and start from the top."""
+    result: dict[str, Any] = {"success": False}
+    task = get_task(task_id)
+    if task is None:
+        return errors.fail(result, "tasks.not_found")
+    try:
+        offset = int(offset)
+    except (TypeError, ValueError):
+        offset = 0
+    path = live_path(task_id)
+    data, new_offset, reset = b"", 0, False
+    try:
+        size = os.path.getsize(path)
+        if offset < 0 or offset > size:
+            offset, reset = 0, True
+        with open(path, "rb") as fh:
+            fh.seek(offset)
+            data = fh.read(LIVE_CHUNK)
+        new_offset = offset + len(data)
+    except OSError:
+        pass
+    _, active, _ = _systemctl("is-active", unit_names(task_id)[0], timeout=10)
+    return {"success": True, "name": task["name"], "running": active.strip() in ("active", "activating"),
+            "offset": new_offset, "reset": reset, "text": data.decode("utf-8", errors="replace")}
 
 
 def state_store_now() -> str:

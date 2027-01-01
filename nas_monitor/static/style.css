@@ -163,7 +163,7 @@ body {
   justify-content: space-between;
   align-items: flex-start;
   gap: 16px;
-  padding: 22px max(24px, calc((100% - 1080px) / 2));
+  padding: 22px max(24px, calc((100% - 1920px) / 2));
   border-bottom: 1px solid var(--border);
   background: var(--surface);
   position: relative;
@@ -276,7 +276,7 @@ h1 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -0.01em; }
 .tabs {
   display: flex;
   gap: 4px;
-  padding: 0 max(24px, calc((100% - 1080px) / 2));
+  padding: 0 max(24px, calc((100% - 1920px) / 2));
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   /* 11+ tabs: wrap on wide screens instead of showing a scrollbar */
@@ -290,7 +290,7 @@ h1 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -0.01em; }
    deliberately not a dismissible toast, since the problem itself isn't
    momentary. .crit wins over .warn when both are present at once. */
 .health-alert {
-  padding: 10px max(24px, calc((100% - 1080px) / 2));
+  padding: 10px max(24px, calc((100% - 1920px) / 2));
   font-size: 13px;
   font-weight: 600;
   text-align: center;
@@ -316,7 +316,7 @@ h1 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -0.01em; }
 .tab-panel.active { display: block; }
 
 main {
-  max-width: 1080px;
+  max-width: 1920px;
   margin: 0 auto;
   /* bottom padding leaves room for the fixed statusbar so the last card
      row never sits under it */
@@ -343,7 +343,7 @@ main {
 .statusbar-inner {
   display: flex;
   align-items: stretch;
-  max-width: 1080px;
+  max-width: 1920px;
   margin: 0 auto;
   padding: 0 24px;
 }
@@ -475,7 +475,7 @@ main {
    live indicator matter most on a NAS dashboard and are never hidden;
    everything else drops in this order as space runs out: version,
    then memory, then CPU, then disk. Each breakpoint is sized so the
-   remaining segments still fit within max-width:1080's padded width
+   remaining segments still fit within the padded page width
    without triggering the overflow-x scroll below.
    ------------------------------------------------------------------- */
 @media (max-width: 1040px) {
@@ -1796,3 +1796,6 @@ span.docker-port { color: var(--text-muted); }
   border: 1px solid var(--border, rgba(127,127,127,.4)); border-radius: 6px;
 }
 #path-picker-dialog .path-row input[type="text"] { width: auto; }
+
+.task-endpoint { border-left: 3px solid var(--border, rgba(127,127,127,.4)); padding-left: 12px; margin: 6px 0 10px; }
+.updates-card-head .live-select { margin-left: auto; max-width: 260px; }

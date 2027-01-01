@@ -4,8 +4,9 @@ destination of scheduled tasks).
 
 Only directory names are ever returned - never file names or contents.
 The panel runs as root and is behind a login, but the listing is still kept
-to the minimum: real directories only, no dot-directories, virtual
-filesystems hidden at the top level, and a cap on the number of entries."""
+to the minimum: only below /srv (where the NAS keeps its disks, shares and
+remote mounts), real directories only, no dot-directories, and a cap on
+the number of entries."""
 from __future__ import annotations
 
 import os
@@ -14,7 +15,7 @@ from typing import Any
 from nas_monitor import errors, remote_mounts
 
 MAX_ENTRIES = 500
-_HIDDEN_AT_ROOT = {"proc", "sys", "dev", "run", "lost+found"}
+ROOTS = ["/srv"]   # everything the NAS serves or mounts lives here
 
 
 def _remote_info(path: str) -> dict[str, Any] | None:
@@ -28,14 +29,38 @@ def _remote_info(path: str) -> dict[str, Any] | None:
     return best
 
 
+def allowed_roots() -> list[str]:
+    """/srv plus the mount point of any managed remote disk that was set up
+    elsewhere before everything moved under /srv."""
+    roots = list(ROOTS)
+    for m in remote_mounts.list_mounts(with_usage=False).get("mounts", []):
+        mp = m["mountpoint"].rstrip("/")
+        if not any(mp == r or mp.startswith(r + "/") for r in roots):
+            roots.append(mp)
+    return roots
+
+
+def _allowed(path: str, roots: list[str]) -> bool:
+    """Inside a root by name AND by real location: a symlink in /srv that
+    points at /etc must not turn the picker into a browser of /etc."""
+    def within(p: str, r: str) -> bool:
+        return p == r or p.startswith(r.rstrip("/") + "/")
+
+    real = os.path.realpath(path)
+    return any(within(path, r) and within(real, os.path.realpath(r)) for r in roots)
+
+
 def browse(raw_path: Any) -> dict[str, Any]:
     result: dict[str, Any] = {"success": False}
-    path = raw_path if isinstance(raw_path, str) and raw_path else "/"
+    roots = allowed_roots()
+    path = raw_path if isinstance(raw_path, str) and raw_path else roots[0]
     if "\x00" in path or not path.startswith("/") or len(path) > 4096:
         return errors.fail(result, "fs.invalid_path")
     path = os.path.normpath(path)
     if path.startswith("//"):
         path = "/" + path.lstrip("/")
+    if not _allowed(path, roots):
+        return errors.fail(result, "fs.outside_allowed", roots=", ".join(roots))
     if not os.path.exists(path):
         return errors.fail(result, "fs.not_found", path=path)
     if not os.path.isdir(path):
@@ -46,7 +71,7 @@ def browse(raw_path: Any) -> dict[str, Any]:
         with os.scandir(path) as it:
             for entry in it:
                 name = entry.name
-                if name.startswith(".") or (path == "/" and name in _HIDDEN_AT_ROOT):
+                if name.startswith("."):
                     continue
                 try:
                     if not entry.is_dir():
@@ -65,7 +90,8 @@ def browse(raw_path: Any) -> dict[str, Any]:
     result.update(
         success=True,
         path=path,
-        parent=None if path == "/" else os.path.dirname(path),
+        parent=None if path in roots else os.path.dirname(path),
+        roots=roots,
         dirs=dirs,
         truncated=truncated,
         remote=_remote_info(path),

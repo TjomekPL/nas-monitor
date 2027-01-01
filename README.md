@@ -228,7 +228,7 @@ filtrowanie po zakresie czasu, konfigurowalny limit przechowywania.
 
 ### Zdalne dyski (SMB / NFS / SSHFS)
 
-Zakładka **Zdalne dyski** montuje na tym NAS-ie zasoby innych maszyn - np. cel
+Zakładka **Zdalne dyski** montuje na tym NAS-ie (domyślnie w `/srv/remote/<nazwa>`, żeby wszystko leżało w jednym miejscu - `/srv`) zasoby innych maszyn - np. cel
 kopii zapasowej albo źródło dla rsync. Pełne CRUD: dodawanie, edycja (także
 zmiana hasła), ręczne montowanie/odmontowanie i usuwanie. Obsługiwane: **SMB/CIFS**
 (użytkownik + hasło albo gość, domena, wersja SMB), **NFS**, **SSHFS** (klucz
@@ -276,6 +276,15 @@ porze) odpala się po starcie. Rodzaje zadań:
   zachodzić, pusty katalog źródłowy przy lustrze jest odrzucany, a ścieżka
   na niezamontowanym zdalnym dysku jest odrzucana (żeby nie kopiować do pustego
   punktu montowania na lokalnym dysku).
+- **Zdalna lokalizacja tylko na czas zadania** - w zadaniu rsync wybierasz
+  „Źródło jest na zdalnej maszynie” albo „Cel jest na zdalnej maszynie”
+  (druga strona musi być katalogiem na tym NAS-ie). Protokół, adres,
+  poświadczenia i przeglądanie udziałów działają tak samo jak przy dodawaniu
+  zdalnego dysku, ale nic nie trafia do zakładki Zdalne dyski ani do fstab:
+  zasób jest montowany w katalogu tymczasowym w `/run/nas-monitor` na czas
+  zadania i zaraz odmontowywany. Hasło SMB leży w pliku `0600`
+  w `/etc/nas-monitor/remote-creds/task-<id>`, nigdy w `tasks.json` ani w logu.
+  Adres MAC jest opcjonalny: puste = nie budź (serwer musi już działać).
 - **Zadanie systemowe** - scrub macierzy, test SMART dysku, restart systemu.
 - **Własne polecenie** - uruchamiane jako root przez `bash -c`.
 
@@ -307,6 +316,13 @@ Wymagania po stronie zdalnego serwera:
   `/etc/sudoers.d/nas-monitor-poweroff`:
 
   `username ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff`
+
+Przebieg każdego zadania można śledzić na żywo w karcie **Podgląd operacji**
+na górze zakładki Zadania (przycisk Pokaż/Ukryj, wybór zadania z listy,
+otwiera się też przyciskiem „Podgląd” i po „Uruchom teraz”). Widać tam kolejne
+kroki (budzenie, montowanie, nazwy kopiowanych plików, postęp rsync,
+odmontowanie, wyłączenie); pełny zapis ostatniego uruchomienia leży w pliku
+`/run/nas-monitor-task-<id>.log`, a skrót trafia do Historii.
 
 Przycisk **Wyślij pakiet WOL teraz** w oknie zadania pozwala sprawdzić samo
 budzenie, zanim ustawisz harmonogram.
