@@ -136,6 +136,21 @@ def test_route_serves_with_marker_when_enabled(client):
     assert r.status_code == 200 and "total" in r.get_json() and r.headers["Cache-Control"] == "no-store"
 
 
+def test_route_behind_nginx_real_client_in_forwarded_for(client):
+    # what nginx really sends: connection from loopback, real LAN client in X-Forwarded-For
+    enable()
+    r = client.get("/glances/api/4/status", headers={**MARK, "X-Forwarded-For": "192.168.0.9"},
+                   environ_base={"REMOTE_ADDR": "127.0.0.1"})
+    assert r.status_code == 200
+
+
+def test_route_refuses_a_direct_lan_connection_even_with_marker_and_forwarded_for(client):
+    enable()
+    r = client.get("/glances/api/4/status", headers={**MARK, "X-Forwarded-For": "127.0.0.1"},
+                   environ_base={"REMOTE_ADDR": "192.168.0.9"})
+    assert r.status_code == 404
+
+
 def test_route_off_means_404_even_with_marker(client):
     assert client.get("/glances/api/4/cpu", headers=MARK).status_code == 404
 

@@ -1029,7 +1029,11 @@ def glances_api_route(version, rest):
     """Only reachable through nginx's dedicated listener (it adds the
     marker header; the normal HTTPS listener strips it). Everything else
     gets a plain 404, exactly as if the route did not exist."""
-    peer = request.environ.get("werkzeug.proxy_fix.orig_remote_addr") or request.remote_addr
+    # ProxyFix replaced REMOTE_ADDR with the real client; the connection's own
+    # peer (nginx, i.e. loopback) is kept in the "orig" dict - not trusting the
+    # client-supplied X-Forwarded-For for this decision.
+    orig = request.environ.get("werkzeug.proxy_fix.orig") or {}
+    peer = orig.get("REMOTE_ADDR") or request.environ.get("REMOTE_ADDR")
     denied = glances_api.check_access(request.headers.get(glances_api.MARKER_HEADER), peer, request.headers.get("Authorization"))
     if denied == 401:
         return Response("Unauthorized", 401, {"WWW-Authenticate": 'Basic realm="nas-monitor"'})
