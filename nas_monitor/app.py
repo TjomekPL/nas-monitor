@@ -1241,6 +1241,14 @@ def api_tasks_run(task_id):
     return _tasks_respond(scheduler.run_now(task_id), "run", _task_name(task_id))
 
 
+@app.route("/api/tasks/<task_id>/verify", methods=["POST"])
+def api_tasks_verify(task_id):
+    body = request.get_json(silent=True)
+    body = body if isinstance(body, dict) else {}
+    mode = body.get("mode")
+    return _tasks_respond(scheduler.verify(task_id, mode, body.get("item")), "repair" if mode == "repair" else "verify", _task_name(task_id))
+
+
 @app.route("/api/tasks/<task_id>/stop", methods=["POST"])
 def api_tasks_stop(task_id):
     return _tasks_respond(scheduler.stop(task_id), "stop", _task_name(task_id))

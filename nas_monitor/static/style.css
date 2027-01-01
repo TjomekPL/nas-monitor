@@ -1824,3 +1824,15 @@ span.docker-port { color: var(--text-muted); }
 @media (max-width: 640px) { .sticky-top .top { padding-top: 10px; padding-bottom: 10px; gap: 6px; } }
 /* body must grow with the content, otherwise the sticky block's containing box ends at the first screen */
 body.dashboard-page { height: auto; min-height: 100%; }
+
+/* task set: table of shares */
+.task-set { border-left: 3px solid var(--border, rgba(127,127,127,.4)); padding-left: 12px; margin: 6px 0 10px; }
+.task-set-items { overflow-x: auto; margin: 8px 0; }
+.task-set-table input[type="text"] { width: 100%; min-width: 110px; box-sizing: border-box; }
+.task-set-table textarea { width: 100%; min-width: 90px; box-sizing: border-box; font: inherit; }
+.task-set-table td { vertical-align: top; padding: 4px 6px; }
+.task-item-results { margin: 6px 0; padding-left: 20px; }
+#task-verify-dialog { min-width: min(520px, 92vw); }
+#task-dialog.task-dialog-wide { width: min(1100px, 95vw); }
+.task-set-table th { font-size: 12px; font-weight: 600; text-align: left; white-space: nowrap; padding: 4px 6px; }
+.task-set-table td:first-child, .task-set-table td:nth-child(5) { text-align: center; }

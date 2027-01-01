@@ -340,6 +340,28 @@ co kliknąć (z kluczem do skopiowania).
 Przycisk **Wyślij pakiet WOL teraz** w oknie zadania pozwala sprawdzić samo
 budzenie, zanim ustawisz harmonogram.
 
+**Wiele udziałów z jednego serwera.** W trybie „Wiele udziałów z jednego serwera → ten NAS”
+(albo w drugą stronę) jedno zadanie obsługuje cały serwer: adres, hasło, budzenie
+i wyłączanie ustawiasz raz, a w tabeli dodajesz udziały (ręcznie albo przyciskiem
+„Dodaj wszystkie znalezione” po „Przeglądaj udziały”). Każdy wiersz ma własny folder
+na NAS-ie, folder w udziale, „Lustro” i wyjątki oraz przełącznik włączenia. Serwer jest
+budzony raz, udziały montują się po kolei (każdy w `/run/nas-monitor/task-<id>-<n>`)
+i po każdym są odmontowywane; wyłączenie jest raz, na końcu. Gdy jeden udział zawiedzie
+(np. nie da się go zamontować), pozostałe i tak są wykonywane, a całe zadanie kończy się
+błędem `items_failed` (czyli alert `task_failed`). Opcja „Przerwij po pierwszym błędzie”
+zmienia to zachowanie. Historia pokazuje wynik każdego udziału. Jeśli któregoś udziału
+nie da się odmontować (zajęty), serwer NIE jest wyłączany.
+
+**Weryfikacja na żądanie („Sprawdź”).** Przy zadaniu kopiowania (także zestawie)
+przycisk „Sprawdź” porównuje pliki po sumach kontrolnych (`rsync --checksum`, czyta
+wszystko po obu stronach, więc trwa długo). „Porównaj” niczego nie zmienia i wypisuje
+różnice (zadanie kończy się wtedy błędem `verify_differences`). „Porównaj i napraw
+z źródła” po potwierdzeniu nadpisuje różniące się pliki w celu wersjami ze źródła
+(bez kasowania) i porównuje jeszcze raz. Różnica sum kontrolnych dwóch kopii nie mówi,
+która strona jest uszkodzona, dlatego naprawa jest osobnym, świadomym krokiem. Jest to
+narzędzie na podejrzenie uszkodzeń (po awarii zasilania, błędach dysku), a nie
+wykrywanie cichych uszkodzeń: do tego służy scrub ZFS albo osobna lista sum kontrolnych.
+
 ### Integracja z Homarr (API zgodne z Glances)
 
 Panel potrafi udawać **Glances** (tylko odczyt), więc Homarr - i np. widżet

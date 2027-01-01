@@ -25,11 +25,13 @@ runs, output tail included). A failed last run raises an alert
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import re
 import secrets
 import sys
 import threading
+import time
 from typing import Any
 
 from nas_monitor import errors, remote_mounts, remote_power, shutdown_setup, state_store, system_tools
@@ -42,11 +44,12 @@ MAX_TASKS = 50
 MAX_RUNS = 20
 OUTPUT_TAIL_CHARS = 8000
 
-KINDS = ("rsync", "command", "system")
+KINDS = ("rsync", "rsync_set", "command", "system")
 SCHEDULE_TYPES = ("once", "hourly", "daily", "weekly", "monthly")
 SYSTEM_ACTIONS = ("scrub", "smart_test", "reboot")
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-DEFAULT_TIMEOUT_MINUTES = {"rsync": 720, "command": 60, "system": 10}
+DEFAULT_TIMEOUT_MINUTES = {"rsync": 720, "rsync_set": 1440, "command": 60, "system": 10}
+MAX_ITEMS = 40
 MAX_TIMEOUT_MINUTES = 2880
 
 PROTECTED_DEST_EXACT = {"/", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/var", "/proc", "/sys",
@@ -255,6 +258,67 @@ def _validate_endpoint_remote(raw: dict[str, Any], existing_remote: dict[str, An
     return {"endpoint": endpoint, "side": side, **wake}, None
 
 
+def _validate_set(remote_raw: Any, items_raw: Any, existing: dict[str, Any] | None) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """One server, many shares (kind "rsync_set"): the server is described once (address,
+    credentials, wake / shutdown), every row of the table is one share with its own folder,
+    mirror switch and excludes. Returns ({"remote": ..., "items": [...]}, None)."""
+    result: dict[str, Any] = {"success": False}
+    if not (isinstance(remote_raw, dict) and isinstance(remote_raw.get("endpoint"), dict)):
+        return None, _bad(result, "remote")
+    if not isinstance(items_raw, list) or not items_raw or len(items_raw) > MAX_ITEMS:
+        return None, _bad(result, "items")
+    side = remote_raw.get("side")
+    if side not in ("source", "dest"):
+        return None, _bad(result, "remote.side")
+    if not all(isinstance(i, dict) for i in items_raw):
+        return None, _bad(result, "items")
+    raw_ep = {k: v for k, v in remote_raw["endpoint"].items() if k not in ("password", "clear_password")}
+    old_endpoint = ((existing or {}).get("remote") or {}).get("endpoint")
+    items: list[dict[str, Any]] = []
+    seen_remote: set[tuple[str, str]] = set()
+    seen_local: set[str] = set()
+    used_ids: set[str] = set()
+    for n, raw in enumerate(items_raw):
+        where = f"items.{n}."
+        checked, err = remote_mounts.validate_endpoint({**raw_ep, "remote_path": raw.get("remote_path")}, old_endpoint)
+        if err:
+            return None, _bad(result, where + "remote_path")
+        remote_path = checked["remote_path"]
+        subpath = _clean_subpath(raw.get("subpath"))
+        if subpath is None:
+            return None, _bad(result, where + "subpath")
+        local = _clean_path(raw.get("local"))
+        if local is None or (side == "dest" and local == "/"):
+            return None, _bad(result, where + "local")
+        if side == "source" and (local in PROTECTED_DEST_EXACT or local.startswith(PROTECTED_DEST_PREFIX)):
+            return None, errors.fail(result, "tasks.dest_protected", dest=local)
+        delete = raw.get("delete", False)
+        enabled = raw.get("enabled", True)
+        if not isinstance(delete, bool):
+            return None, _bad(result, where + "delete")
+        if not isinstance(enabled, bool):
+            return None, _bad(result, where + "enabled")
+        excludes = raw.get("excludes", [])
+        if (not isinstance(excludes, list) or len(excludes) > 50 or any(_text(e, 200) is None for e in excludes)):
+            return None, _bad(result, where + "excludes")
+        if (remote_path, subpath) in seen_remote or local in seen_local:
+            return None, errors.fail(result, "tasks.duplicate_item", item=n + 1)
+        seen_remote.add((remote_path, subpath))
+        seen_local.add(local)
+        item_id = raw.get("id")
+        if not (isinstance(item_id, str) and re.match(r"^[0-9a-f]{8}$", item_id)) or item_id in used_ids:
+            item_id = secrets.token_hex(4)
+        used_ids.add(item_id)
+        items.append({"id": item_id, "remote_path": remote_path, "subpath": subpath, "local": local,
+                      "delete": delete, "enabled": enabled, "excludes": [e.strip() for e in excludes]})
+    remote, err = _validate_endpoint_remote({**remote_raw, "endpoint": {**remote_raw["endpoint"], "remote_path": items[0]["remote_path"]}},
+                                            existing.get("remote") if existing else None)
+    if err:
+        return None, err
+    remote["endpoint"] = {k: v for k, v in remote["endpoint"].items() if k != "remote_path"}
+    return {"remote": remote, "items": items}, None
+
+
 def _validate(data: dict[str, Any], existing: dict[str, Any] | None, others: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     result: dict[str, Any] = {"success": False}
     base = dict(existing or {})
@@ -333,6 +397,14 @@ def _validate(data: dict[str, Any], existing: dict[str, Any] | None, others: lis
             if err:
                 return None, err
         rec["remote"] = remote
+    elif kind == "rsync_set":
+        checked, err = _validate_set(pick("remote"), pick("items"), base if existing else None)
+        if err:
+            return None, err
+        stop = pick("stop_on_error", False)
+        if not isinstance(stop, bool):
+            return None, _bad(result, "stop_on_error")
+        rec.update({"remote": checked["remote"], "items": checked["items"], "stop_on_error": stop})
     elif kind == "command":
         command = pick("command")
         if not isinstance(command, str) or not command.strip() or len(command) > 2000 or "\x00" in command:
@@ -639,6 +711,69 @@ def run_now(task_id: str) -> dict[str, Any]:
         return errors.fail(result, "tasks.systemd_failed", detail=(err or out).strip()[:300])
     result["success"] = True
     return result
+
+
+VERIFY_MODES = ("check", "repair")
+REQUEST_TTL_SECONDS = 120
+
+
+def request_path(task_id: str) -> str:
+    return os.path.join(LIVE_DIR, f"nas-monitor-task-{task_id}.request")
+
+
+def verify(task_id: str, mode: Any, item: Any = None) -> dict[str, Any]:
+    """Start a checksum comparison of a finished copy, on demand: "check" only reports the
+    differences, "repair" copies the differing files from the source over the destination.
+    The request travels to the runner in a small 0600 file next to its lock."""
+    result: dict[str, Any] = {"success": False}
+    task = get_task(task_id)
+    if task is None:
+        return errors.fail(result, "tasks.not_found")
+    if task["kind"] not in ("rsync", "rsync_set"):
+        return errors.fail(result, "tasks.verify_unsupported")
+    if mode not in VERIFY_MODES:
+        return _bad(result, "mode")
+    if item is not None and not (task["kind"] == "rsync_set" and any(i["id"] == item for i in task["items"])):
+        return _bad(result, "item")
+    if _unit_state(task_id)["running"]:
+        return errors.fail(result, "tasks.already_running", name=task["name"])
+    path = request_path(task_id)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            json.dump({"mode": mode, "item": item, "ts": time.time()}, fh)
+    except OSError as exc:
+        return errors.io_failed(result, exc, path)
+    service, _ = unit_names(task_id)
+    code, out, err = _systemctl("start", "--no-block", service)
+    if code != 0:
+        _remove_quietly(path)
+        return errors.fail(result, "tasks.systemd_failed", detail=(err or out).strip()[:300])
+    result["success"] = True
+    return result
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def take_request(task_id: str) -> dict[str, Any] | None:
+    """What the runner was asked to do this time (consumed once); None for a scheduled start."""
+    path = request_path(task_id)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    finally:
+        _remove_quietly(path)
+    if (not isinstance(data, dict) or data.get("mode") not in VERIFY_MODES
+            or not isinstance(data.get("ts"), (int, float)) or time.time() - data["ts"] > REQUEST_TTL_SECONDS):
+        return None
+    return {"mode": data["mode"], "item": data.get("item") if isinstance(data.get("item"), str) else None}
 
 
 def stop(task_id: str) -> dict[str, Any]:

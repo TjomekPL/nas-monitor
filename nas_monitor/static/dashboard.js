@@ -6475,7 +6475,7 @@ const taskError = document.getElementById("task-error");
 const taskSubmit = document.getElementById("task-submit");
 const taskHistoryDialog = document.getElementById("task-history-dialog");
 const taskEl = (id) => document.getElementById("task-" + id);
-const TASK_DEFAULT_TIMEOUT = { rsync: 720, command: 60, system: 10 };
+const TASK_DEFAULT_TIMEOUT = { rsync: 720, rsync_set: 1440, command: 60, system: 10 };
 let tasksData = [];
 let tasksMounts = [];
 let taskEditingId = null;
@@ -6507,6 +6507,11 @@ function taskScheduleText(s) {
 }
 
 function taskSummaryText(task) {
+  if (task.kind === "rsync_set") {
+    const ep = task.remote.endpoint;
+    const n = task.items.length;
+    return t("ui.tasks.summarySet", { host: `${ep.protocol}://${ep.host}`, count: n, dir: task.remote.side === "source" ? "\u2192 NAS" : "NAS \u2192" });
+  }
   if (task.kind === "rsync") {
     let source = task.source;
     let dest = task.dest;
@@ -6595,6 +6600,7 @@ function renderTasks() {
     };
     addButton(task.running ? t("ui.tasks.stopBtn") : t("ui.tasks.runBtn"), () => taskAction(task, task.running ? "stop" : "run"));
     addButton(t("ui.tasks.liveBtn"), () => showTaskLive(task.id));
+    if ((task.kind === "rsync" || task.kind === "rsync_set") && !task.running) addButton(t("ui.tasks.verifyBtn"), () => openTaskVerify(task));
     addButton(t("ui.tasks.historyBtn"), () => openTaskHistory(task));
     addButton(task.enabled ? t("ui.tasks.disableBtn") : t("ui.tasks.enableBtn"), () => taskSetEnabled(task, !task.enabled));
     addButton(t("ui.tasks.editBtn"), () => openTaskDialog(task));
@@ -6656,6 +6662,22 @@ async function openTaskHistory(task) {
       when.textContent = " " + formatTaskTime(run.started) + (run.reason ? " \u00b7 " + t("ui.tasks.reason." + run.reason) : "");
       summary.appendChild(when);
       details.appendChild(summary);
+      if (run.mode) {
+        const mode = document.createElement("div");
+        mode.className = "sub";
+        mode.textContent = t("ui.tasks.verify.mode." + run.mode);
+        details.appendChild(mode);
+      }
+      if (run.items && run.items.length) {
+        const ul = document.createElement("ul");
+        ul.className = "task-item-results";
+        for (const it of run.items) {
+          const li = document.createElement("li");
+          li.textContent = `${it.name}: ${t("ui.tasks.status." + it.status)}` + (it.reason ? ` (${t("ui.tasks.reason." + it.reason)})` : "");
+          ul.appendChild(li);
+        }
+        details.appendChild(ul);
+      }
       const pre = document.createElement("pre");
       pre.className = "mono updates-console";
       pre.textContent = run.output || "";
@@ -6669,6 +6691,46 @@ async function openTaskHistory(task) {
   }
   taskHistoryDialog.showModal();
 }
+
+// ---- on-demand verification (checksums) ----
+const taskVerifyDialog = document.getElementById("task-verify-dialog");
+let taskVerifyTask = null;
+
+function openTaskVerify(task) {
+  taskVerifyTask = task;
+  document.getElementById("task-verify-title").textContent = t("ui.tasks.verify.title", { name: task.name });
+  const row = document.getElementById("task-verify-item-row");
+  const select = document.getElementById("task-verify-item");
+  select.textContent = "";
+  row.style.display = task.kind === "rsync_set" ? "" : "none";
+  if (task.kind === "rsync_set") {
+    const all = document.createElement("option");
+    all.value = "";
+    all.textContent = t("ui.tasks.verify.allItems");
+    select.appendChild(all);
+    for (const item of task.items) {
+      const opt = document.createElement("option");
+      opt.value = item.id;
+      opt.textContent = item.remote_path + (item.subpath ? "/" + item.subpath.replace(/^\/+/, "") : "");
+      select.appendChild(opt);
+    }
+  }
+  taskVerifyDialog.showModal();
+}
+
+async function startTaskVerify(mode) {
+  const task = taskVerifyTask;
+  if (!task) return;
+  if (mode === "repair" && !(await confirmDialog(t("ui.tasks.verify.confirmRepair"), { danger: true }))) return;
+  const item = task.kind === "rsync_set" ? document.getElementById("task-verify-item").value || null : null;
+  taskVerifyDialog.close();
+  showTaskLive(task.id);
+  await taskCall("POST", `/api/tasks/${task.id}/verify`, { mode, item }, t("msg.taskVerifyStarted", { name: task.name }));
+}
+
+document.getElementById("task-verify-cancel").addEventListener("click", () => taskVerifyDialog.close());
+document.getElementById("task-verify-check").addEventListener("click", () => startTaskVerify("check"));
+document.getElementById("task-verify-repair").addEventListener("click", () => startTaskVerify("repair"));
 
 document.getElementById("task-history-close").addEventListener("click", () => taskHistoryDialog.close());
 
@@ -6687,6 +6749,10 @@ function updateTaskKindFields() {
   taskEl("test-row").style.display = action === "smart_test" ? "" : "none";
   const mode = taskLocationMode();
   const endpoint = mode !== "local";
+  const isSet = mode.startsWith("set_");
+  taskEl("set-block").style.display = isSet ? "" : "none";
+  taskDialog.classList.toggle("task-dialog-wide", isSet);
+  for (const id of ["ep-path-row", "source-row", "dest-row", "delete-block"]) taskEl(id).style.display = isSet ? "none" : "";
   taskEl("endpoint-fields").style.display = endpoint ? "" : "none";
   taskEl("remote-enabled-row").style.display = endpoint ? "none" : "";
   taskEl("remote-mount-row").style.display = endpoint ? "none" : "";
@@ -6695,7 +6761,7 @@ function updateTaskKindFields() {
   taskEl("shutdown-fields").style.display = taskEl("shutdown").checked ? "" : "none";
   // which side holds a folder on the remote machine instead of a local path
   for (const side of ["source", "dest"]) {
-    const remoteSide = mode === side;
+    const remoteSide = mode === side || mode === "set_" + side;
     taskEl(side + "-browse").style.display = remoteSide ? "none" : "";
     taskEl(side + "-label").textContent = t(remoteSide ? "ui.tasks.subpathLabel" : (side === "source" ? "ui.tasks.sourceLabel" : "ui.tasks.destLabel"));
     taskEl(side).placeholder = remoteSide ? "/folder" : (side === "source" ? "/srv/dane" : "/srv/kopie");
@@ -6754,8 +6820,12 @@ function openTaskDialog(task) {
   taskError.textContent = "";
   taskEl("dialog-title").textContent = t(task ? "ui.tasks.editTitle" : "ui.tasks.addTitle");
   taskEl("name").value = task ? task.name : "";
-  taskEl("kind").value = task ? task.kind : "rsync";
+  taskEl("kind").value = task ? (task.kind === "rsync_set" ? "rsync" : task.kind) : "rsync";
   taskEl("kind").disabled = Boolean(task);
+  // an existing task keeps its shape: a set stays a set, a single copy cannot become one
+  for (const opt of taskEl("location-mode").options) {
+    opt.disabled = Boolean(task) && opt.value.startsWith("set_") !== (task.kind === "rsync_set");
+  }
   taskEl("enabled").checked = task ? task.enabled : true;
   const s = task ? task.schedule : { type: "daily", hour: 2, minute: 0 };
   taskEl("schedule-type").value = s.type;
@@ -6771,10 +6841,16 @@ function openTaskDialog(task) {
   taskEl("excludes").value = task && task.excludes ? task.excludes.join("\n") : "";
   const r = task && task.remote;
   const ep = r && r.endpoint ? r.endpoint : null;
-  taskEl("location-mode").value = ep ? r.side : "local";
+  const isSetTask = Boolean(task && task.kind === "rsync_set");
+  taskEl("location-mode").value = ep ? (isSetTask ? "set_" + r.side : r.side) : "local";
+  taskItems = isSetTask ? task.items.map((i) => ({ ...i, excludes: [...i.excludes] })) : [];
+  taskDiscovered = [];
+  taskEl("set-base").value = "";
+  taskEl("set-stop").checked = Boolean(isSetTask && task.stop_on_error);
+  renderTaskItems();
   taskEl("ep-protocol").value = ep ? ep.protocol : "smb";
   taskEl("ep-host").value = ep ? ep.host : "";
-  taskEl("ep-path").value = ep ? ep.remote_path : "";
+  taskEl("ep-path").value = ep && ep.remote_path ? ep.remote_path : "";
   taskEl("ep-smb-user").value = ep ? (ep.smb_user || "") : "";
   taskEl("ep-smb-password").value = "";
   taskEl("ep-smb-password-clear").checked = false;
@@ -6827,7 +6903,34 @@ function readTaskForm() {
     schedule,
     timeout_minutes: Number(taskEl("timeout").value),
   };
-  if (kind === "rsync") {
+  if (kind === "rsync" && taskLocationMode().startsWith("set_")) {
+    body.kind = "rsync_set";
+    const mode = taskLocationMode();
+    const protocol = taskEl("ep-protocol").value;
+    const endpoint = { protocol, host: taskEl("ep-host").value.trim() };
+    if (protocol === "smb") {
+      endpoint.smb_user = taskEl("ep-smb-user").value;
+      endpoint.smb_domain = taskEl("ep-smb-domain").value;
+      endpoint.smb_version = taskEl("ep-smb-version").value;
+      endpoint.password = taskEl("ep-smb-password").value;
+      endpoint.clear_password = taskEl("ep-smb-password-clear").checked;
+    } else if (protocol === "sshfs") {
+      endpoint.ssh_user = taskEl("ep-ssh-user").value;
+      endpoint.ssh_port = Number(taskEl("ep-ssh-port").value);
+      endpoint.ssh_key_user = taskEl("ep-ssh-key-user").value;
+    }
+    const remote = { side: mode.slice(4), endpoint, mac: taskEl("mac").value, boot_timeout: Number(taskEl("boot-timeout").value), shutdown: taskEl("shutdown").checked };
+    if (remote.shutdown) {
+      remote.ssh_user = taskEl("ssh-user").value;
+      remote.ssh_port = Number(taskEl("ssh-port").value);
+      remote.ssh_key_user = taskEl("ssh-key-user").value;
+      remote.shutdown_system = taskEl("shutdown-system").value;
+      remote.shutdown_command = taskEl("shutdown-command").value.trim();
+    }
+    body.remote = remote;
+    body.items = taskItems.map((i) => ({ id: i.id, remote_path: i.remote_path, subpath: i.subpath, local: i.local, delete: i.delete, enabled: i.enabled, excludes: i.excludes }));
+    body.stop_on_error = taskEl("set-stop").checked;
+  } else if (kind === "rsync") {
     body.source = taskEl("source").value;
     body.dest = taskEl("dest").value;
     body.delete = taskEl("delete").checked;
@@ -6892,7 +6995,11 @@ taskEl("kind").addEventListener("change", () => {
   updateTaskKindFields();
 });
 taskEl("action").addEventListener("change", updateTaskKindFields);
-taskEl("location-mode").addEventListener("change", () => { updateTaskKindFields(); prefillTaskSshFromEndpoint(); });
+taskEl("location-mode").addEventListener("change", () => {
+  if (taskEditingId === null) taskEl("timeout").value = TASK_DEFAULT_TIMEOUT[taskLocationMode().startsWith("set_") ? "rsync_set" : "rsync"];
+  updateTaskKindFields();
+  prefillTaskSshFromEndpoint();
+});
 taskEl("ep-protocol").addEventListener("change", () => { updateTaskKindFields(); resetTaskBrowse(); prefillTaskSshFromEndpoint(); });
 taskEl("ep-host").addEventListener("input", resetTaskBrowse);
 
@@ -6945,6 +7052,7 @@ taskEl("ep-browse-btn").addEventListener("click", async () => {
       status.textContent = t("ui.remote.browseNone");
       return;
     }
+    taskDiscovered = data.shares.map((x) => x.name);
     const select = taskEl("ep-share-select");
     const placeholder = document.createElement("option");
     placeholder.value = "";
@@ -6971,6 +7079,107 @@ taskEl("ep-browse-btn").addEventListener("click", async () => {
 taskEl("ep-share-select").addEventListener("change", () => {
   if (taskEl("ep-share-select").value) taskEl("ep-path").value = taskEl("ep-share-select").value;
 });
+
+// ---- task set: one server, a table of shares ----
+let taskItems = [];
+let taskDiscovered = [];
+
+function slugShare(name) {
+  return (name || "").replace(/^\/+|\/+$/g, "").replace(/[^A-Za-z0-9._-]+/g, "_") || "share";
+}
+
+function addTaskItem(remotePath) {
+  const base = taskEl("set-base").value.trim().replace(/\/+$/, "");
+  taskItems.push({ id: "", remote_path: remotePath, subpath: "", local: remotePath && base ? `${base}/${slugShare(remotePath)}` : base, delete: false, enabled: true, excludes: [] });
+  renderTaskItems();
+}
+
+function renderTaskItems() {
+  const box = taskEl("set-items");
+  box.textContent = "";
+  if (!taskItems.length) {
+    const p = document.createElement("p");
+    p.className = "field-hint";
+    p.textContent = t("ui.tasks.set.empty");
+    box.appendChild(p);
+    return;
+  }
+  const table = document.createElement("table");
+  table.className = "share-group-table task-set-table";
+  const head = document.createElement("thead");
+  const hr = document.createElement("tr");
+  for (const key of ["colOn", "colShare", "colSubpath", "colLocal", "colMirror", "colExcludes", ""]) {
+    const th = document.createElement("th");
+    th.textContent = key ? t("ui.tasks.set." + key) : "";
+    hr.appendChild(th);
+  }
+  head.appendChild(hr);
+  table.appendChild(head);
+  const tbody = document.createElement("tbody");
+  taskItems.forEach((item, idx) => {
+    const tr = document.createElement("tr");
+    const cell = (node) => { const td = document.createElement("td"); td.appendChild(node); tr.appendChild(td); return td; };
+    const text = (value, field, placeholder) => {
+      const input = document.createElement("input");
+      input.type = "text";
+      input.value = value;
+      input.placeholder = placeholder || "";
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      input.addEventListener("input", () => { item[field] = input.value; });
+      return input;
+    };
+    const on = document.createElement("input");
+    on.type = "checkbox";
+    on.checked = item.enabled;
+    on.addEventListener("change", () => { item.enabled = on.checked; });
+    cell(on);
+    cell(text(item.remote_path, "remote_path", "share"));
+    cell(text(item.subpath, "subpath", "/folder"));
+    const localInput = text(item.local, "local", "/srv/kopie/share");
+    const localTd = cell(localInput);
+    const browse = document.createElement("button");
+    browse.type = "button";
+    browse.className = "link-btn";
+    browse.textContent = t("ui.tasks.browseBtn");
+    browse.addEventListener("click", () => openPathPicker(localInput));
+    localTd.appendChild(browse);
+    const mirror = document.createElement("input");
+    mirror.type = "checkbox";
+    mirror.checked = item.delete;
+    mirror.addEventListener("change", () => { item.delete = mirror.checked; });
+    cell(mirror);
+    const ex = document.createElement("textarea");
+    ex.rows = 1;
+    ex.spellcheck = false;
+    ex.value = item.excludes.join("\n");
+    ex.addEventListener("input", () => { item.excludes = ex.value.split("\n").map((x) => x.trim()).filter(Boolean); });
+    cell(ex);
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "link-btn danger";
+    del.textContent = t("ui.tasks.set.removeRow");
+    del.addEventListener("click", () => { taskItems.splice(idx, 1); renderTaskItems(); });
+    cell(del);
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+  box.appendChild(table);
+}
+
+taskEl("set-add-selected").addEventListener("click", () => {
+  const chosen = taskEl("ep-share-select").value;
+  if (chosen) addTaskItem(chosen);
+  else {
+    taskEl("ep-browse-status").classList.add("error");
+    taskEl("ep-browse-status").textContent = t("ui.tasks.set.pickFirst");
+  }
+});
+taskEl("set-add-all").addEventListener("click", () => {
+  for (const name of taskDiscovered) if (!taskItems.some((i) => i.remote_path === name)) addTaskItem(name);
+});
+taskEl("set-add-empty").addEventListener("click", () => addTaskItem(""));
+taskEl("set-base-browse").addEventListener("click", () => openPathPicker(taskEl("set-base")));
 taskEl("remote-enabled").addEventListener("change", () => { updateTaskKindFields(); prefillTaskSshFromMount(); });
 taskEl("shutdown").addEventListener("change", updateTaskKindFields);
 
@@ -7294,8 +7503,8 @@ async function pickerLoad(path) {
   }
 }
 
-async function openPathPicker(inputId) {
-  pickerTarget = taskEl(inputId);
+async function openPathPicker(input) {
+  pickerTarget = typeof input === "string" ? taskEl(input) : input;
   const shortcuts = document.getElementById("picker-shortcuts");
   shortcuts.innerHTML = "";
   shortcuts.appendChild(pickerShortcutButton("/srv", "/srv"));

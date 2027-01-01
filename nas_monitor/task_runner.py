@@ -79,6 +79,8 @@ class Log:
         self.lines: collections.deque[str] = collections.deque(maxlen=400)
         self.live_path: str | None = None
         self._last_progress = 0.0
+        self.tap: list[str] | None = None     # collects rsync's output lines (verification); only the first tap_limit are logged
+        self.tap_limit = 0
 
     def open_live(self, path: str) -> None:
         self.live_path = path
@@ -117,6 +119,10 @@ class Log:
                     self._last_progress = now
                     self._live(line.strip())
                 continue
+            if self.tap is not None:
+                self.tap.append(line)
+                if len(self.tap) > self.tap_limit:
+                    continue
             self.lines.append(line)
             self._live(line)
 
@@ -252,6 +258,54 @@ def do_rsync(task: dict[str, Any], log: Log, deadline: float) -> None:
     log.add("rsync finished" + (" (some files vanished meanwhile)" if code == 24 else ""))
 
 
+VERIFY_LOG_LIMIT = 200
+_ITEMIZE_RE = re.compile(r"^(\*deleting|[<>ch.][fdLDS])")
+
+
+def verify_command(task: dict[str, Any], repair: bool) -> list[str]:
+    """rsync -c: compares whole-file checksums instead of size and time. "check" is a dry run
+    that only lists what differs; "repair" copies the differing files from the source over
+    the destination (never deleting - a mirror clean-up is the normal run's job)."""
+    dest_mount = _mount_containing(task["dest"])
+    dest_smb = (dest_mount and dest_mount["protocol"] == "smb") or task.get("_dest_protocol") == "smb"
+    flags = RSYNC_PERMISSIVE_FLAGS if dest_smb else RSYNC_FULL_FLAGS
+    rsync = system_tools.find_binary("rsync") or "rsync"
+    cmd = [rsync, *flags, "--checksum", "--human-readable", "--no-inc-recursive", "--itemize-changes"]
+    if repair:
+        cmd.append("--partial")
+    else:
+        cmd.append("--dry-run")
+        if task.get("delete"):
+            cmd.append("--delete")
+    for pattern in task.get("excludes", []):
+        cmd.append(f"--exclude={pattern}")
+    cmd += ["--", task["source"].rstrip("/") + "/", task["dest"].rstrip("/") + "/"]
+    return cmd
+
+
+def do_verify(task: dict[str, Any], log: Log, deadline: float, repair: bool) -> int:
+    """Returns the number of differing entries (0 = identical). Raises StepFailed when rsync itself fails."""
+    check_rsync_safety({**task, "delete": False}, log)
+    cmd = verify_command(task, repair)
+    log.add(("repair: " if repair else "check: ") + " ".join(cmd[1:]))
+    log.tap, log.tap_limit = [], VERIFY_LOG_LIMIT
+    try:
+        code = run_process(cmd, log, deadline)
+        lines = log.tap
+    finally:
+        log.tap = None
+    if code == 124:
+        raise StepFailed("timeout")
+    if code not in (0, 24):
+        log.add(f"rsync exited with code {code}")
+        raise StepFailed("rsync_failed")
+    differing = sum(1 for line in lines if _ITEMIZE_RE.match(line))
+    if len(lines) > VERIFY_LOG_LIMIT:
+        log.add(f"... {len(lines) - VERIFY_LOG_LIMIT} more lines not shown")
+    log.add(f"{differing} file(s) differ" if differing else "no differences: source and destination are identical")
+    return differing
+
+
 # --------------------------------------------------------------------------
 # other kinds
 # --------------------------------------------------------------------------
@@ -308,7 +362,14 @@ class RemoteRoutine:
         self.task, self.log, self.sleep, self.clock = task, log, sleep, clock
         self.cfg = task["remote"]
         self.temp = "endpoint" in self.cfg
-        if self.temp:
+        self.set_mode = task["kind"] == "rsync_set"
+        self.item_mount: dict[str, Any] | None = None    # the share of a set that is mounted right now
+        self.unmount_bad = False                         # a share could not be unmounted: never pull the plug then
+        if self.set_mode:
+            # one server, many shares: the host record is only used for its address and ports
+            first = next((i for i in task["items"]), None)
+            self.mount = remote_mounts.endpoint_record(f"task-{task['id']}", {**self.cfg["endpoint"], "remote_path": first["remote_path"] if first else "x"})
+        elif self.temp:
             # a remote location used only for this run: mounted in a private directory
             self.mount = remote_mounts.endpoint_record(f"task-{task['id']}", self.cfg["endpoint"])
         else:
@@ -365,6 +426,8 @@ class RemoteRoutine:
                 raise StepFailed("wake_timeout")
             self.log.add(f"{host} is up - waiting {SETTLE_SECONDS} s for its services to settle")
             self.sleep(SETTLE_SECONDS)
+        if self.set_mode:
+            return    # the shares are mounted one by one by mount_item()
         if not remote_mounts.is_mounted(self.mount):
             res = remote_mounts.temp_mount(self.mount) if self.temp else remote_mounts.mount(self.mount["id"])
             if not res["success"]:
@@ -372,6 +435,35 @@ class RemoteRoutine:
                 raise StepFailed("mount_failed")
             self.mounted_by_us = True
             self.log.add(f"mounted {self.mount['name']}")
+
+    def mount_item(self, item: dict[str, Any], number: int) -> dict[str, Any]:
+        """Mount one share of a set and return the rsync task for it (a normal single copy)."""
+        rec = remote_mounts.endpoint_record(f"task-{self.task['id']}", {**self.cfg["endpoint"], "remote_path": item["remote_path"]},
+                                            mountpoint=os.path.join(remote_mounts.RUN_MOUNT_DIR, f"task-{self.task['id']}-{number}"))
+        res = remote_mounts.temp_mount(rec)
+        if not res["success"]:
+            self.log.add("mount failed: " + str(res.get("error_context", {}).get("detail", res.get("error_code"))))
+            raise StepFailed("mount_failed")
+        self.item_mount = rec
+        self.log.add(f"mounted {rec['name']}")
+        remote_side = rec["mountpoint"] + ("/" + item["subpath"].strip("/") if item["subpath"] else "")
+        side = self.cfg["side"]
+        local = item["local"]
+        return {"id": self.task["id"], "kind": "rsync", "source": remote_side if side == "source" else local,
+                "dest": remote_side if side == "dest" else local, "delete": item["delete"], "excludes": item["excludes"],
+                "_dest_protocol": rec["protocol"] if side == "dest" else None}
+
+    def unmount_item(self) -> str | None:
+        rec, self.item_mount = self.item_mount, None
+        if rec is None:
+            return None
+        res = remote_mounts.temp_unmount(rec)
+        if res["success"]:
+            self.log.add(f"unmounted {rec['name']}")
+            return None
+        self.log.add("unmount failed: " + str(res.get("error_context", {}).get("detail", "")))
+        self.unmount_bad = True
+        return "unmount_failed"
 
     def effective_task(self) -> dict[str, Any]:
         """The task with the remote side pointing into the temporary mount."""
@@ -383,7 +475,11 @@ class RemoteRoutine:
 
     def finish(self) -> str | None:
         """Unmount and shut down. Returns a failure reason, or None."""
-        reason = None
+        reason = self.unmount_item()
+        if reason or self.unmount_bad:
+            if self.woke:
+                self.log.add("a share is still mounted - the server is not shut down")
+            return "unmount_failed"
         if self.mount is not None and self.mounted_by_us:
             res = remote_mounts.temp_unmount(self.mount) if self.temp else remote_mounts.unmount(self.mount["id"])
             if res["success"]:
@@ -418,6 +514,62 @@ class RemoteRoutine:
         return "shutdown_failed"
 
 
+def item_label(item: dict[str, Any]) -> str:
+    return item["remote_path"] + ("/" + item["subpath"].strip("/") if item["subpath"] else "")
+
+
+def run_set(task: dict[str, Any], routine: RemoteRoutine, log: Log, deadline: float, results: list[dict[str, Any]],
+            request: dict[str, Any] | None, clock: Callable[[], float]) -> str:
+    """Goes through the shares of a set one by one. A failing share does not stop the others
+    (unless the task says so); returns "" or the reason for the whole run to fail."""
+    items = [i for i in task["items"] if i["enabled"] and (request is None or request["item"] in (None, i["id"]))]
+    if not items:
+        log.add("no enabled shares to process")
+        return ""
+    results.extend({"id": i["id"], "name": item_label(i), "status": "pending", "reason": ""} for i in items)
+    failed = 0
+    timed_out = False
+    for n, (item, res) in enumerate(zip(items, results), start=1):
+        if timed_out or (failed and task.get("stop_on_error")):
+            res["status"] = "skipped"
+            continue
+        log.add(f"=== [{n}/{len(items)}] {res['name']} ===")
+        res["status"] = "running"
+        try:
+            work = routine.mount_item(item, n)
+            if request is None:
+                do_rsync(work, log, deadline)
+            else:
+                verify_item(work, log, deadline, request["mode"])
+            res["status"] = "ok"
+        except StepFailed as exc:
+            res["status"], res["reason"] = "failed", exc.reason
+            failed += 1
+            log.add(f"share {res['name']} failed: {exc.reason}")
+            if exc.reason == "timeout":
+                timed_out = True
+        finally:
+            bad = routine.unmount_item()
+            if bad and res["status"] == "ok":
+                res["status"], res["reason"] = "failed", bad
+                failed += 1
+    for res in results:
+        if res["status"] in ("pending", "running"):
+            res["status"] = "skipped"
+    if timed_out:
+        return "timeout"
+    return "items_failed" if failed else ""
+
+
+def verify_item(work: dict[str, Any], log: Log, deadline: float, mode: str) -> None:
+    """check = report differences; repair = copy the differing files, then compare again."""
+    if mode == "repair":
+        do_verify(work, log, deadline, repair=True)
+        log.add("repair done - comparing again")
+    if do_verify(work, log, deadline, repair=False):
+        raise StepFailed("verify_differences")
+
+
 # --------------------------------------------------------------------------
 # entry point
 # --------------------------------------------------------------------------
@@ -442,12 +594,16 @@ def run_task(task_id: str, sleep: Callable[[float], None] = time.sleep, clock: C
         os.close(lock_fd)
         return 0
 
+    request = scheduler.take_request(task_id) if task["kind"] in ("rsync", "rsync_set") else None
+    if request:
+        base["mode"] = request["mode"]
     log.open_live(scheduler.live_path(task_id))
-    log.add("task started")
+    log.add("task started" if request is None else f"verification started ({request['mode']}): checksums are compared")
     _append_run(task_id, {**base, "status": "running", "output": ""})
     deadline = clock() + task["timeout_minutes"] * 60
     status, reason = "ok", ""
     routine: RemoteRoutine | None = None
+    results: list[dict[str, Any]] = []
     finished_early = {"done": False}
 
     def on_term(signum, frame):
@@ -461,13 +617,22 @@ def run_task(task_id: str, sleep: Callable[[float], None] = time.sleep, clock: C
         scheduler.finish_once(task_id)  # the reboot ends this process: switch a one-off task off first
 
     try:
-        if task["kind"] == "rsync":
+        if task["kind"] == "rsync_set":
+            routine = RemoteRoutine(task, log, sleep=sleep, clock=clock)
+            routine.start()
+            reason = run_set(task, routine, log, deadline, results, request, clock)
+            if reason:
+                status = "timeout" if reason == "timeout" else "failed"
+        elif task["kind"] == "rsync":
             work = task
             if task.get("remote"):
                 routine = RemoteRoutine(task, log, sleep=sleep, clock=clock)
                 routine.start()
                 work = routine.effective_task()
-            do_rsync(work, log, deadline)
+            if request is None:
+                do_rsync(work, log, deadline)
+            else:
+                verify_item(work, log, deadline, request["mode"])
         elif task["kind"] == "command":
             do_command(task, log, deadline)
         else:
@@ -493,16 +658,23 @@ def run_task(task_id: str, sleep: Callable[[float], None] = time.sleep, clock: C
             elif bad:
                 log.add(f"(clean-up problem: {bad})")
         signal.signal(signal.SIGTERM, old)
+        for res in results:   # an item interrupted by a stop or a crash must not stay "running"
+            if res["status"] == "running":
+                res["status"], res["reason"] = "failed", reason or "aborted"
+            elif res["status"] == "pending":
+                res["status"] = "skipped"
         if finished_early["done"] and status != "ok":
             # the restart was announced as done but then failed: replace that verdict
             runs = scheduler.load_runs(task_id)
             state_store.save(scheduler.run_file(task_id), {"runs": runs[:-1]})
             finished_early["done"] = False
         if not finished_early["done"]:
-            _append_run(task_id, {**base, "finished": _now_iso(), "status": status, "reason": reason, "output": log.tail()})
+            _append_run(task_id, {**base, "finished": _now_iso(), "status": status, "reason": reason, "output": log.tail(),
+                                  **({"items": results} if results else {})})
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
         os.close(lock_fd)
-    scheduler.finish_once(task_id)
+    if request is None:
+        scheduler.finish_once(task_id)
     return 0 if status == "ok" else 1
 
 

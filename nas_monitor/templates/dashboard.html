@@ -941,6 +941,8 @@
             <option value="local" data-i18n="ui.tasks.mode.local">Oba katalogi są na tym NAS-ie</option>
             <option value="source" data-i18n="ui.tasks.mode.source">Źródło jest na zdalnej maszynie (bez montowania na stałe)</option>
             <option value="dest" data-i18n="ui.tasks.mode.dest">Cel jest na zdalnej maszynie (bez montowania na stałe)</option>
+            <option value="set_source" data-i18n="ui.tasks.mode.setSource">Wiele udziałów z jednego serwera → ten NAS</option>
+            <option value="set_dest" data-i18n="ui.tasks.mode.setDest">Ten NAS → wiele udziałów na jednym serwerze</option>
           </select>
         </label>
         <div id="task-endpoint-fields" class="task-endpoint">
@@ -1009,31 +1011,50 @@
               <select id="task-ep-share-select"></select>
             </label>
           </div>
-          <label>
+          <label id="task-ep-path-row">
             <span class="label-text" id="task-ep-path-label"></span>
             <input type="text" id="task-ep-path" autocomplete="off" spellcheck="false">
           </label>
         </div>
-        <label>
+        <div id="task-set-block" class="task-set" style="display:none;">
+          <p class="field-hint" data-i18n="ui.tasks.set.hint"></p>
+          <div class="path-row">
+            <button type="button" class="link-btn" id="task-set-add-selected" data-i18n="ui.tasks.set.addSelected">Dodaj wybrany udział</button>
+            <button type="button" class="link-btn" id="task-set-add-all" data-i18n="ui.tasks.set.addAll">Dodaj wszystkie znalezione</button>
+            <button type="button" class="link-btn" id="task-set-add-empty" data-i18n="ui.tasks.set.addEmpty">Dodaj pusty wiersz</button>
+          </div>
+          <label>
+            <span class="label-text" data-i18n="ui.tasks.set.baseLabel">Folder bazowy na tym NAS-ie (dla nowych wierszy)</span>
+            <span class="path-row">
+              <input type="text" id="task-set-base" autocomplete="off" spellcheck="false" placeholder="/srv/kopie">
+              <button type="button" class="link-btn" id="task-set-base-browse" data-i18n="ui.tasks.browseBtn">Przeglądaj...</button>
+            </span>
+          </label>
+          <div id="task-set-items" class="task-set-items"></div>
+          <label class="inline"><input type="checkbox" id="task-set-stop"><span data-i18n="ui.tasks.set.stopOnError">Przerwij całe zadanie po pierwszym błędzie (domyślnie reszta udziałów jest wykonywana dalej)</span></label>
+        </div>
+        <label id="task-source-row">
           <span class="label-text" id="task-source-label" data-i18n="ui.tasks.sourceLabel">Źródło (katalog)</span>
           <span class="path-row">
             <input type="text" id="task-source" autocomplete="off" spellcheck="false" placeholder="/srv/dane">
             <button type="button" class="link-btn" id="task-source-browse" data-i18n="ui.tasks.browseBtn">Przeglądaj...</button>
           </span>
         </label>
-        <label>
+        <label id="task-dest-row">
           <span class="label-text" id="task-dest-label" data-i18n="ui.tasks.destLabel">Cel (katalog)</span>
           <span class="path-row">
             <input type="text" id="task-dest" autocomplete="off" spellcheck="false" placeholder="/mnt/nasty/dane">
             <button type="button" class="link-btn" id="task-dest-browse" data-i18n="ui.tasks.browseBtn">Przeglądaj...</button>
           </span>
         </label>
+        <div id="task-delete-block">
         <label class="inline"><input type="checkbox" id="task-delete"><span data-i18n="ui.tasks.deleteLabel">Lustro: usuwaj w celu pliki, których nie ma w źródle</span></label>
         <p class="field-hint" data-i18n="ui.tasks.deleteHint"></p>
         <label>
           <span class="label-text" data-i18n="ui.tasks.excludesLabel">Pomiń (po jednym wzorcu w linii)</span>
           <textarea id="task-excludes" rows="2" spellcheck="false" placeholder="*.tmp"></textarea>
         </label>
+        </div>
 
         <label class="inline" id="task-remote-enabled-row"><input type="checkbox" id="task-remote-enabled"><span data-i18n="ui.tasks.remoteEnable">Obudź zdalny serwer, zamontuj jego dysk i po zakończeniu wyłącz</span></label>
         <div id="task-remote-fields">
@@ -1170,6 +1191,21 @@
     <div class="dialog-actions">
       <button type="button" id="picker-cancel" data-i18n="ui.tasks.cancelBtn">Anuluj</button>
       <button type="button" id="picker-select" class="btn-primary" data-i18n="ui.tasks.pickerSelect">Wybierz ten katalog</button>
+    </div>
+  </dialog>
+
+  <dialog id="task-verify-dialog">
+    <h3 id="task-verify-title"></h3>
+    <p class="field-hint" data-i18n="ui.tasks.verify.explain"></p>
+    <label id="task-verify-item-row" style="display:none;">
+      <span class="label-text" data-i18n="ui.tasks.verify.itemLabel">Który udział</span>
+      <select id="task-verify-item"></select>
+    </label>
+    <p class="field-hint" data-i18n="ui.tasks.verify.repairHint"></p>
+    <div class="dialog-actions">
+      <button type="button" id="task-verify-cancel" data-i18n="ui.tasks.cancelBtn">Anuluj</button>
+      <button type="button" id="task-verify-check" class="btn-primary" data-i18n="ui.tasks.verify.checkBtn">Porównaj (nic nie zmieniam)</button>
+      <button type="button" id="task-verify-repair" class="danger" data-i18n="ui.tasks.verify.repairBtn">Porównaj i napraw z źródła</button>
     </div>
   </dialog>
 
