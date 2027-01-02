@@ -346,3 +346,36 @@ def test_verify_of_a_set_can_target_one_share(env, monkeypatch):
     assert run_remote(task_id) == 0
     assert seen == [(f"{env}/run/task-{task_id}-1", False)] and [i["name"] for i in last_run(task_id)["items"]] == ["music"]
     assert r.events.count("unmount") == 1
+
+
+# ---------------------------------------------------------------- a moved mount point
+
+def test_tasks_follow_a_renamed_mount_point(sched):
+    single = scheduler.create({"name": "copy", "kind": "rsync", "source": "/srv/remote/old/films", "dest": "/srv/kopie/films", "delete": False,
+                               "excludes": [], "schedule": {"type": "daily", "hour": 3, "minute": 0}})
+    other = scheduler.create({"name": "elsewhere", "kind": "rsync", "source": "/srv/data", "dest": "/srv/remote/oldish/x", "delete": False,
+                              "excludes": [], "schedule": {"type": "daily", "hour": 4, "minute": 0}})
+    many = scheduler.create(set_task(items=[item("movies", "/srv/remote/old"), item("music", "/srv/remote/old/music"), item("docs", "/srv/docs")]))
+    assert scheduler.rebase_paths("/srv/remote/old", "/srv/remote/new") == ["copy", "Whole server"]
+    assert scheduler.get_task(single["id"])["source"] == "/srv/remote/new/films"
+    assert scheduler.get_task(other["id"])["dest"] == "/srv/remote/oldish/x"          # a longer name is not "inside"
+    assert [i["local"] for i in scheduler.get_task(many["id"])["items"]] == ["/srv/remote/new", "/srv/remote/new/music", "/srv/docs"]
+    assert scheduler.rebase_paths("/srv/remote/old", "/srv/remote/new") == []          # nothing left to move
+
+
+def test_editing_a_mount_moves_the_task_paths_and_reports_them(sched, monkeypatch):
+    from nas_monitor import app as app_module
+    scheduler.create({"name": "copy", "kind": "rsync", "source": "/srv/remote/old/films", "dest": "/srv/kopie/films", "delete": False,
+                      "excludes": [], "schedule": {"type": "daily", "hour": 3, "minute": 0}})
+    state = {"mountpoint": "/srv/remote/old"}
+
+    def update(mount_id, data):
+        state["mountpoint"] = "/srv/remote/new"
+        return {"success": True, "mounted": False}
+
+    monkeypatch.setattr(remote_mounts, "get_mount", lambda mid: {"id": mid, "name": "disk", "mountpoint": state["mountpoint"]})
+    monkeypatch.setattr(remote_mounts, "is_mounted", lambda m: False)
+    monkeypatch.setattr(remote_mounts, "update", update)
+    body = app_module.app.test_client().put("/api/remote-mounts/abc", json={}).get_json()
+    assert body["tasks_updated"] == ["copy"]
+    assert scheduler.list_tasks()["tasks"][0]["source"] == "/srv/remote/new/films"

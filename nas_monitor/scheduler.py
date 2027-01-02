@@ -669,6 +669,32 @@ def update(task_id: str, data: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def rebase_paths(old: str, new: str) -> list[str]:
+    """A folder was moved or renamed (a remote mount got another mount point): every local
+    path of every task that lay inside it follows. Returns the names of the changed tasks.
+    Paths inside free-text commands cannot be rewritten safely and are left alone."""
+    def moved(path: Any) -> Any:
+        if isinstance(path, str) and (path == old or path.startswith(old + "/")):
+            return new + path[len(old):]
+        return path
+
+    changed: list[str] = []
+    with _lock:
+        tasks = _load()
+        for task in tasks:
+            before = json.dumps([task.get("source"), task.get("dest"), [i.get("local") for i in task.get("items", [])]])
+            if task.get("kind") == "rsync":
+                task["source"], task["dest"] = moved(task.get("source")), moved(task.get("dest"))
+            elif task.get("kind") == "rsync_set":
+                for item in task.get("items", []):
+                    item["local"] = moved(item.get("local"))
+            if json.dumps([task.get("source"), task.get("dest"), [i.get("local") for i in task.get("items", [])]]) != before:
+                changed.append(task.get("name", ""))
+        if changed and not _save(tasks)["success"]:
+            return []
+    return changed
+
+
 def set_enabled(task_id: str, enabled: bool) -> dict[str, Any]:
     result: dict[str, Any] = {"success": False}
     if not isinstance(enabled, bool):

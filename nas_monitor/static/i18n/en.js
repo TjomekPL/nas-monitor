@@ -977,6 +977,7 @@ window.NAS_I18N.en = {
     confirmSmartdRestore: "Restore the original smartd configuration?",
     confirmAlertsHistoryClear: "Clear the alert history?",
     remoteSaved: "Remote disk saved",
+    remoteSavedTasksMoved: "Saved. Paths updated in tasks: {tasks}",
     remoteSavedNotMounted: "Saved, but it could not be mounted: {detail}",
     remoteMounted: "Mounted {name}",
     remoteUnmounted: "Unmounted {name}",

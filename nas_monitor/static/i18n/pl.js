@@ -977,6 +977,7 @@ window.NAS_I18N.pl = {
     confirmSmartdRestore: "Przywrócić oryginalną konfigurację smartd?",
     confirmAlertsHistoryClear: "Wyczyścić historię alertów?",
     remoteSaved: "Zapisano zdalny dysk",
+    remoteSavedTasksMoved: "Zapisano. Ścieżki zaktualizowano w zadaniach: {tasks}",
     remoteSavedNotMounted: "Zapisano, ale nie udało się zamontować: {detail}",
     remoteMounted: "Zamontowano {name}",
     remoteUnmounted: "Odmontowano {name}",

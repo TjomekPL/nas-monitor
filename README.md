@@ -121,6 +121,10 @@ plików między katalogami z różnymi limitami odbywa się jako kopiowanie.
 - Jeśli apt nie może zrzucić uprawnień do użytkownika `_apt` (błąd `seteuid
   42 failed`), panel ponawia próbę z `APT::Sandbox::User=root`. Unit nadaje
   też usłudze `CAP_SETUID`/`CAP_SETGID` jako ambient, co usuwa przyczynę.
+- Zmiana punktu montowania zdalnego dysku (zakładka Zdalne dyski) przenosi za nim ścieżki
+  zadań kopiowania i zestawów (źródło, cel, foldery lokalne w wierszach), a panel
+  wypisuje, w których zadaniach to zrobił. Ścieżki wpisane w zadaniach typu „polecenie”
+  (wolny tekst) nie są ruszane.
 - Status widoczny też w pasku stanu (klik otwiera zakładkę). Sprawdzanie co
   6 godz. oraz po wejściu w zakładkę.
 - Restart systemu z panelu: gdy po aktualizacji pojawi się baner „System wymaga

@@ -6266,6 +6266,8 @@ function renderRemoteMounts() {
 function remoteToast(data, okMessage) {
   if (data.mount_error) {
     showToast(t("msg.remoteSavedNotMounted", { detail: window.i18n.errorText(data.mount_error.error_code, data.mount_error.error_context) }), true);
+  } else if (data.tasks_updated && data.tasks_updated.length) {
+    showToast(t("msg.remoteSavedTasksMoved", { tasks: data.tasks_updated.join(", ") }));
   } else {
     showToast(okMessage);
   }

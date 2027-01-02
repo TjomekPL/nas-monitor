@@ -1111,7 +1111,7 @@ def _remote_mounts_respond(result, log_action, params):
         return _fail_json(result)
     oplog.log_event("remote_mounts", log_action, "success", params=params)
     body = {"success": True}
-    for key in ("id", "mounted", "mount_error"):
+    for key in ("id", "mounted", "mount_error", "tasks_updated"):
         if key in result:
             body[key] = result[key]
     return jsonify(body)
@@ -1156,6 +1156,11 @@ def api_remote_mounts_update(mount_id):
             result = errors.fail({"success": False}, "remote_mounts.blocked_by_shares", shares=", ".join(blocking))
             return _remote_mounts_respond(result, "update", {"name": current["name"]})
     result = remote_mounts.update(mount_id, _json_body())
+    if result.get("success") and current is not None:
+        moved_to = (remote_mounts.get_mount(mount_id) or {}).get("mountpoint")
+        if moved_to and moved_to != current["mountpoint"]:
+            # the tasks that worked inside the old folder follow the new one
+            result["tasks_updated"] = scheduler.rebase_paths(current["mountpoint"], moved_to)
     return _remote_mounts_respond(result, "update", {"name": (current or {}).get("name", "")})
 
 
